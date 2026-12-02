@@ -177,6 +177,7 @@ namespace EdgePad
             var arr = new Native.INPUT[1];
             arr[0].type = 0;                  // INPUT_MOUSE
             arr[0].u.mi.dwFlags = 0x0002;     // MOUSEEVENTF_LEFTDOWN
+            ClickSound.Mark(ref arr[0]);      // 打标记：别给这次「程序发起的按下」再补一声点击音
             Injector.Post(arr);
         }
 

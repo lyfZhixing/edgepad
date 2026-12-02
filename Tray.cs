@@ -11,13 +11,17 @@ namespace EdgePad
         private readonly WF.NotifyIcon _icon;
         private readonly WF.ToolStripMenuItem _enabled;
         private readonly WF.ToolStripMenuItem _mini;
+        private readonly WF.ToolStripMenuItem _hud;
+        private readonly WF.ToolStripMenuItem _sound;
 
         public event Action OpenClicked;
         public event Action MiniClicked;
+        public event Action HudClicked;
+        public event Action SoundClicked;
         public event Action EnabledToggled;
         public event Action ExitClicked;
 
-        public Tray(bool enabled, bool miniShown)
+        public Tray(bool enabled, bool miniShown, bool hudShown = false, bool soundOn = true)
         {
             _enabled = new WF.ToolStripMenuItem("启用边缘手势", null, (s, e) => { var h = EnabledToggled; if (h != null) h(); })
             {
@@ -29,12 +33,24 @@ namespace EdgePad
                 Checked = miniShown,
                 CheckOnClick = false
             };
+            _hud = new WF.ToolStripMenuItem("手势速查表", null, (s, e) => { var h = HudClicked; if (h != null) h(); })
+            {
+                Checked = hudShown,
+                CheckOnClick = false
+            };
+            _sound = new WF.ToolStripMenuItem("声音反馈", null, (s, e) => { var h = SoundClicked; if (h != null) h(); })
+            {
+                Checked = soundOn,
+                CheckOnClick = false
+            };
 
             var menu = new WF.ContextMenuStrip();
             menu.Items.Add(new WF.ToolStripMenuItem("打开主界面", null, (s, e) => { var h = OpenClicked; if (h != null) h(); }));
             menu.Items.Add(_mini);
+            menu.Items.Add(_hud);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(_enabled);
+            menu.Items.Add(_sound);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(new WF.ToolStripMenuItem("退出 EdgePad", null, (s, e) => { var h = ExitClicked; if (h != null) h(); }));
 
@@ -59,10 +75,12 @@ namespace EdgePad
             return SystemIcons.Application;
         }
 
-        public void SetState(bool enabled, bool miniShown)
+        public void SetState(bool enabled, bool miniShown, bool hudShown, bool soundOn)
         {
             _enabled.Checked = enabled;
             _mini.Checked = miniShown;
+            _hud.Checked = hudShown;
+            _sound.Checked = soundOn;
         }
 
         public void SetBattery(BatteryInfo info)

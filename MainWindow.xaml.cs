@@ -33,6 +33,7 @@ namespace EdgePad
         private string _tab = "edge";
         private bool _applying;
         private bool _dirty;
+        private StrokeRecorder _recorder;   // 非空 = 正在录手势，原始触点直送画板
         private int _curMaxX = 1800;
         private int _curMaxY = 1275;
         private long _lastReportMs;
@@ -95,6 +96,28 @@ namespace EdgePad
             ChkNoClick.Unchecked += OnNoClickChanged;
             ChkShakeCursor.Checked += OnShakeCursorChanged;
             ChkShakeCursor.Unchecked += OnShakeCursorChanged;
+            ChkHud.Checked += OnHudChanged;
+            ChkHud.Unchecked += OnHudChanged;
+            ChkSound.Checked += OnSoundChanged;
+            ChkSound.Unchecked += OnSoundChanged;
+            ChkClick.Checked += OnClickSoundChanged;
+            ChkClick.Unchecked += OnClickSoundChanged;
+            ChkSoundTest.Click += (s, e) =>
+            {
+                ChkSoundTest.IsChecked = false;
+                // 依次试听三种点击音：单击 → 双击 → 右键
+                SoundFx.ClickLeft();
+                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                int step = 0;
+                t.Tick += (s2, e2) =>
+                {
+                    step++;
+                    if (step == 1) SoundFx.ClickDouble();
+                    else if (step == 2) SoundFx.ClickRight();
+                    else t.Stop();
+                };
+                t.Start();
+            };
             BtnReset.Click += OnReset;
             BtnFloat.Click += (s, e) => ToggleMini();
             ContentRendered += (s, e) =>
@@ -255,7 +278,10 @@ namespace EdgePad
                     _contacts = cs ?? new List<Contact>();
                     _curMaxX = mx;
                     _curMaxY = my;
-                    _engine.OnSample(_contacts, cc, mx, my);
+                    // 录制画板打开期间：原始触点直送画板，手势引擎暂停
+                    // （否则画到一半可能触发双指/三指手势动作，比如画个圈直接锁屏）
+                    if (_recorder != null) _recorder.Feed(cs, mx, my);
+                    else _engine.OnSample(_contacts, cc, mx, my);
                     OnReportTiming(t0);      // 解析 + 手势处理的整段耗时（注入已挪到后台线程）
                 }
                 else if (hid)
@@ -361,12 +387,21 @@ namespace EdgePad
             Log.Write(text);   // 只入队，落盘在后台线程（原来同步写盘实测 320µs/行）
         }
 
+        /// <summary>主窗口 Show() 之后再挂 HUD。等布局完再创建，否则 HUD 拿到的是空内容的高度。</summary>
+        public void AttachHud()
+        {
+            Dispatcher.BeginInvoke(new Action(() => GestureHud.Apply(_engine.S)),
+                System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        }
+
         private void BuildTray()
         {
             if (_tray != null) return;
-            _tray = new Tray(_engine.S.Enabled, _mini != null);
+            _tray = new Tray(_engine.S.Enabled, _mini != null, _engine.S.HudVisible, _engine.S.SoundFeedback);
             _tray.OpenClicked += ShowMain;
             _tray.MiniClicked += ToggleMini;
+            _tray.HudClicked += () => { ChkHud.IsChecked = !_engine.S.HudVisible; };
+            _tray.SoundClicked += () => { ChkSound.IsChecked = !_engine.S.SoundFeedback; };
             _tray.EnabledToggled += () =>
             {
                 bool on = !(_engine.S.Enabled);
@@ -380,7 +415,7 @@ namespace EdgePad
 
         private void UpdateTrayState()
         {
-            if (_tray != null) _tray.SetState(_engine.S.Enabled, _mini != null);
+            if (_tray != null) _tray.SetState(_engine.S.Enabled, _mini != null, _engine.S.HudVisible, _engine.S.SoundFeedback);
         }
 
         private void ShowMain()
@@ -443,6 +478,7 @@ namespace EdgePad
             Brightness.Shutdown();
 
             if (_tray != null) { _tray.Dispose(); _tray = null; }
+            GestureHud.CloseHud();
             Toast.CloseCurrent();
 
             Log.Write("== EdgePad 退出 ==");
@@ -683,6 +719,13 @@ namespace EdgePad
             ChkNoClick.IsChecked = _engine.S.SuppressEdgeTapClick;
             ChkShakeCursor.IsChecked = _engine.S.ShakeCursor;
             if (_magnifier != null) _magnifier.Enabled = _engine.S.ShakeCursor;
+            ChkHud.IsChecked = _engine.S.HudVisible;
+            ChkSound.IsChecked = _engine.S.SoundFeedback;
+            ChkClick.IsChecked = _engine.S.ClickSound;
+            SoundFx.Enabled = _engine.S.SoundFeedback;
+            SoundFx.Volume = _engine.S.SoundVolume;
+            SoundFx.Prewarm();
+            ClickSound.Enabled = _engine.S.ClickSound;
             ChkTray.IsChecked = _engine.S.MinimizeToTray;
             ChkStartup.IsChecked = Autostart.IsEnabled();
             _engine.S.StartWithWindows = ChkStartup.IsChecked == true;
@@ -746,6 +789,35 @@ namespace EdgePad
             _engine.S.Save();
         }
 
+        private void OnHudChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            _engine.S.HudVisible = ChkHud.IsChecked == true;
+            GestureHud.Apply(_engine.S);
+            UpdateTrayState();
+            _engine.S.Save();
+        }
+
+        private void OnSoundChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            _engine.S.SoundFeedback = ChkSound.IsChecked == true;
+            SoundFx.Enabled = _engine.S.SoundFeedback;
+            SoundFx.Volume = _engine.S.SoundVolume;
+            if (SoundFx.Enabled) { SoundFx.Prewarm(); SoundFx.ClickLeft(); }   // 打开时用单击音确认
+            UpdateTrayState();
+            _engine.S.Save();
+        }
+
+        private void OnClickSoundChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            _engine.S.ClickSound = ChkClick.IsChecked == true;
+            ClickSound.Enabled = _engine.S.ClickSound;
+            if (ClickSound.Enabled) SoundFx.ClickLeft();   // 打开时先给一声，让人知道是什么效果
+            _engine.S.Save();
+        }
+
         private void OnPalmChanged(object sender, RoutedEventArgs e)
         {
             if (_applying) return;
@@ -759,6 +831,7 @@ namespace EdgePad
             _engine.Reset();
             _engine.S = Settings.CreateDefault();
             ApplySettings();
+            GestureHud.Refresh(_engine.S);
             SetTab(_tab);
             _engine.S.Save();
             OnNotify("已恢复默认设置");
@@ -791,8 +864,9 @@ namespace EdgePad
                 TxtHint.Text = "角落为横纵边缘交界区（随边缘带宽度自适应）；角落内滑动仍走边缘滑动。\n"
                              + "同时绑定双击与三击时，双击会等待 0.5 秒三击窗口；右下角默认在防误触区内。";
             else
-                TxtHint.Text = "三指拖动/捏合需先在系统设置中关闭系统三指手势避免冲突；五指停稳约 0.15 秒后可拖动窗口或捏合。\n"
-                             + "双指画 L / X / 圈时建议在系统设置中关闭系统双指滚动。";
+                TxtHint.Text = "三指手势 / 双指轨迹 / 三指轨迹：使用前建议在系统设置中把「三指手势」设为「无」、\n"
+                             + "关闭「双指滚动」，避免系统抢走事件导致两边同时触发。三指拖动与三指轨迹\n"
+                             + "物理上互斥，两个门类都绑了动作时，三指移动自动按轨迹识别（拖动让位）。";
 
             BuildBindings();
         }
@@ -832,7 +906,9 @@ namespace EdgePad
 
                 dock.Children.Add(new TextBlock
                 {
-                    Text = "全板手势可在触控板任意位置起手。启用三指手势前请先关闭系统三指手势。",
+                    Text = TouchpadSettings.ThreeFingerConflict() || TouchpadSettings.TwoFingerScrollOn()
+                        ? "全板手势可在触控板任意位置起手。系统触摸板手势与三指手势、双指 / 三指轨迹冲突，见下方分组旁的黄色提醒。"
+                        : "全板手势可在触控板任意位置起手。系统触摸板手势已关闭，三指手势、双指 / 三指轨迹与系统不会冲突。",
                     Foreground = subBrush,
                     FontSize = 11.5,
                     LineHeight = 16.5,
@@ -841,6 +917,53 @@ namespace EdgePad
                 });
                 callout.Child = dock;
                 BindingsPanel.Children.Add(callout);
+
+                // ===== 自录手势（GestureSign 式：自己画，画完绑动作） =====
+                var recHeader = new DockPanel { Margin = new Thickness(4, 4, 0, 6) };
+                var recBtn = new Button
+                {
+                    Content = "＋ 画一个新手势",
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(10, 4, 10, 4),
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(10, 0, 0, 0)
+                };
+                DockPanel.SetDock(recBtn, Dock.Right);
+                recBtn.Click += (s, e) => OpenRecorder(null);
+                recHeader.Children.Add(recBtn);
+                recHeader.Children.Add(new TextBlock
+                {
+                    Text = "自录手势",
+                    Foreground = dimBrush,
+                    FontSize = 11,
+                    FontWeight = FontWeights.SemiBold,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+                BindingsPanel.Children.Add(recHeader);
+
+                var list = _engine.S.StrokeTemplates;
+                if (list == null || list.Count == 0)
+                {
+                    BindingsPanel.Children.Add(new TextBlock
+                    {
+                        Text = "还没有自录手势。点右上角「画一个新手势」，在触摸板上画一笔，\n"
+                             + "保存后即可给「双指轨迹」和「三指轨迹」分别绑定动作。",
+                        Foreground = dimBrush,
+                        FontSize = 11,
+                        LineHeight = 16,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(10, 0, 0, 8)
+                    });
+                }
+                else
+                {
+                    foreach (var t in list)
+                    {
+                        if (t == null || string.IsNullOrEmpty(t.Id)) continue;
+                        BindingsPanel.Children.Add(BuildTemplateRow(t, textBrush, subBrush, dimBrush, accentBrush));
+                    }
+                }
             }
 
             string group = _tab == "edge" ? "swipe" : _tab;
@@ -867,7 +990,8 @@ namespace EdgePad
                         FontWeight = FontWeights.SemiBold,
                         VerticalAlignment = VerticalAlignment.Center
                     });
-                    if (section == "三指手势")
+                    // ⚠ 只在系统手势确实开着时才显示：用户已按提示关闭的，不再纠缠
+                    if ((section == "三指手势" || section == "三指轨迹") && TouchpadSettings.ThreeFingerConflict())
                     {
                         secHeader.Children.Add(new Border
                         {
@@ -886,6 +1010,25 @@ namespace EdgePad
                             }
                         });
                     }
+                    else if (section == "双指轨迹" && TouchpadSettings.TwoFingerScrollOn())
+                    {
+                        secHeader.Children.Add(new Border
+                        {
+                            Background = new SolidColorBrush(Color.FromRgb(0x2A, 0x20, 0x10)),
+                            BorderBrush = new SolidColorBrush(Color.FromRgb(0x5E, 0x43, 0x18)),
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(4),
+                            Padding = new Thickness(6, 1, 6, 1),
+                            Margin = new Thickness(8, 0, 0, 0),
+                            VerticalAlignment = VerticalAlignment.Center,
+                            Child = new TextBlock
+                            {
+                                Text = "⚠ 建议关闭系统双指滚动",
+                                Foreground = new SolidColorBrush(Color.FromRgb(0xFC, 0xD3, 0x4D)),
+                                FontSize = 10
+                            }
+                        });
+                    }
                     BindingsPanel.Children.Add(secHeader);
                 }
 
@@ -898,7 +1041,9 @@ namespace EdgePad
             if (def.Group == "swipe") return "四条边缘滑动";
             if (def.Group == "tap")
                 return (def.Edge.Length == 2) ? "四个角落连击" : "四条边缘双击";
-            if (BindingDefs.IsThreeFinger(def.Key)) return "三指手势";
+            // 三指固定手势（v1.1.0 原版）与三指轨迹（新增）分成两个门类
+            if (def.Key == "PAD.drag3" || def.Key == "PAD.pinchin3" || def.Key == "PAD.pinchout3") return "三指手势";
+            if (BindingDefs.IsThreeFinger(def.Key)) return "三指轨迹";
             if (def.Edge == "PAD" && (def.Dir == "drag" || def.Dir == "pinchin" || def.Dir == "pinchout")) return "五指手势";
             return "双指轨迹";
         }
@@ -1003,7 +1148,7 @@ namespace EdgePad
             if (on && BindingDefs.IsThreeFinger(key) && spec.Kind != "none")
             {
                 var def = BindingDefs.Find(key);
-                string gName = def != null ? def.DirName : "三指手势";
+                string gName = def != null ? def.DirName : "三指轨迹";
                 if (!ActionDialog.ConfirmThreeFingerConflict(this, gName, spec.Display))
                 {
                     _applying = true;
@@ -1030,10 +1175,133 @@ namespace EdgePad
                 _engine.S.Set(key, dlg.Result);
                 _engine.S.Save();
                 BuildBindings();
+                GestureHud.Refresh(_engine.S);
                 var def = BindingDefs.Find(key);
                 string label = def != null ? (def.EdgeName + " " + def.DirName) : key;
                 OnNotify("已更新 " + label + " → " + dlg.Result.Display);
             }
+        }
+
+        // ===== 自录手势 =====
+
+        /// <summary>一条自录模板 = 两行绑定（双指画 / 三指画）+ 重画 / 删除。</summary>
+        private UIElement BuildTemplateRow(StrokeTemplate t, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            var wrap = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+
+            // 标题行：名字 + 重画 / 删除
+            var head = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x14, 0x16, 0x22)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x23, 0x26, 0x38)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10, 10, 0, 0),
+                Padding = new Thickness(10, 6, 10, 6)
+            };
+            var hGrid = new Grid();
+            hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            hGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var hLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            hLeft.Children.Add(new TextBlock
+            {
+                Text = "「" + t.Name + "」",
+                Foreground = textBrush, FontSize = 12.2, FontWeight = FontWeights.Medium,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            hLeft.Children.Add(new TextBlock
+            {
+                Text = t.Closed ? "闭合形状" : "开口形状",
+                Foreground = dimBrush, FontSize = 10.5, VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(6, 0, 0, 0)
+            });
+            Grid.SetColumn(hLeft, 0);
+            hGrid.Children.Add(hLeft);
+
+            var btnRedraw = new Button { Content = "重画", Style = (Style)FindResource("GhostButton"), Padding = new Thickness(9, 3, 9, 3), FontSize = 11, Margin = new Thickness(4, 0, 4, 0) };
+            btnRedraw.Click += (s, e) => OpenRecorder(t);
+            Grid.SetColumn(btnRedraw, 1);
+            hGrid.Children.Add(btnRedraw);
+
+            var btnDel = new Button { Content = "删除", Style = (Style)FindResource("GhostButton"), Padding = new Thickness(9, 3, 9, 3), FontSize = 11 };
+            btnDel.Click += (s, e) => DeleteTemplate(t);
+            Grid.SetColumn(btnDel, 2);
+            hGrid.Children.Add(btnDel);
+
+            head.Child = hGrid;
+            wrap.Children.Add(head);
+
+            // 绑定行：双指画 / 三指画 各占一行，复用标准绑定行
+            var defs = new[]
+            {
+                new BindingDef { Key = "stroke." + t.Id, Edge = "PAD", Dir = t.Id,
+                                 EdgeName = "双指", DirName = "画「" + t.Name + "」", Group = "pad" },
+                new BindingDef { Key = "stroke3." + t.Id, Edge = "PAD", Dir = t.Id,
+                                 EdgeName = "三指", DirName = "画「" + t.Name + "」", Group = "pad" }
+            };
+            foreach (var def in defs)
+            {
+                var row = BuildBindingRow(def, textBrush, subBrush, dimBrush, accentBrush);
+                var b = (Border)row;
+                b.CornerRadius = new CornerRadius(0);
+                b.Margin = new Thickness(0);
+                wrap.Children.Add(row);
+            }
+            return wrap;
+        }
+
+        /// <summary>诊断入口（--rectest）：直接打开录制画板看视觉效果。</summary>
+        internal void OpenRecorderForTest() { OpenRecorder(null); }
+
+        private void OpenRecorder(StrokeTemplate edit)
+        {
+            if (_recorder != null) return;
+            _engine.Reset();
+            var rec = new StrokeRecorder(() => _engine.S.StrokeTemplates, edit) { Owner = this };
+            _recorder = rec;
+            try
+            {
+                rec.ShowDialog();
+            }
+            finally
+            {
+                _recorder = null;
+                ClickSuppressor.Disarm();
+            }
+
+            if (rec.DialogResult == true && rec.Saved != null)
+            {
+                var t = rec.Saved;
+                var list = _engine.S.StrokeTemplates;
+                if (list == null) list = _engine.S.StrokeTemplates = new List<StrokeTemplate>();
+                int idx = -1;
+                for (int i = 0; i < list.Count; i++) if (list[i] != null && list[i].Id == t.Id) { idx = i; break; }
+                if (idx >= 0) list[idx] = t; else list.Add(t);
+                _engine.S.Save();
+                BuildBindings();
+                GestureHud.Refresh(_engine.S);
+                OnNotify("已保存手势「" + t.Name + "」，可以绑定动作了");
+            }
+            _engine.Reset();    // 录制期间引擎没吃报文，清掉旧状态再恢复
+        }
+
+        private void DeleteTemplate(StrokeTemplate t)
+        {
+            var r = MessageBox.Show(this, "删除手势「" + t.Name + "」？它的动作绑定也会一并清掉。",
+                "删除手势", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (r != MessageBoxResult.Yes) return;
+            var list = _engine.S.StrokeTemplates;
+            if (list != null)
+            {
+                for (int i = list.Count - 1; i >= 0; i--)
+                    if (list[i] != null && list[i].Id == t.Id) list.RemoveAt(i);
+            }
+            _engine.S.Bindings.Remove("stroke." + t.Id);
+            _engine.S.Bindings.Remove("stroke3." + t.Id);
+            _engine.S.Save();
+            BuildBindings();
+            GestureHud.Refresh(_engine.S);
+            OnNotify("已删除手势「" + t.Name + "」");
         }
     }
 }

@@ -26,13 +26,14 @@ namespace EdgePad
             var sa = Settings.Load(a);
             Check(sb, "老 L.tap 改名成 L.tap2 且内容不变", sa.Get("L.tap2").Value == "VolumeMute", ref pass, ref fail);
             Check(sb, "老键 L.tap 已被移除", !sa.Bindings.ContainsKey("L.tap"), ref pass, ref fail);
-            Check(sb, "Schema → 6", sa.Schema == 6, ref pass, ref fail);
+            Check(sb, "Schema → 7", sa.Schema == 7, ref pass, ref fail);
 
-            // A2 老配置的 R.tap=静音 → 先按 v1 清空，再改名
+            // A2 老配置的 R.tap=静音 → 先按 v1 清空，再改名；v7 把空出来的槽位补成中键
             string a2 = System.IO.Path.Combine(dir, "a2.json");
             File.WriteAllText(a2, Old("R.tap", "keys", "VolumeMute", 0));
             var sa2 = Settings.Load(a2);
-            Check(sb, "老 R.tap 清空后改名成 R.tap2", sa2.Get("R.tap2").Kind == "none", ref pass, ref fail);
+            Check(sb, "老 R.tap 的静音被清空（v7 补成中键）",
+                sa2.Get("R.tap2").Kind == "mouse" && sa2.Get("R.tap2").Value == "middle", ref pass, ref fail);
 
             // B 用户自己把边缘双击设成别的 → 搬过去但不改内容
             string b = System.IO.Path.Combine(dir, "b.json");
@@ -61,10 +62,9 @@ namespace EdgePad
                 sc3.Get("T.left").Kind == "brightness" && sc3.Get("T.left").Value == "down"
                 && sc3.Get("T.right").Kind == "brightness" && sc3.Get("T.right").Value == "up",
                 ref pass, ref fail);
-            Check(sb, "新键 PAD.drag3 / pinchin3 / pinchout3 补齐且默认未设置",
-                sc3.Get("PAD.drag3").Kind == "none"
-                && sc3.Get("PAD.pinchin3").Kind == "none"
-                && sc3.Get("PAD.pinchout3").Kind == "none", ref pass, ref fail);
+            Check(sb, "新键 PAD.l3 / circle3 三指轨迹槽位补齐且默认未设置",
+                sc3.Get("PAD.l3").Kind == "none"
+                && sc3.Get("PAD.circle3").Kind == "none", ref pass, ref fail);
 
             string c4 = System.IO.Path.Combine(dir, "c4.json");
             File.WriteAllText(c4, "{\"Schema\":5,\"Bindings\":{\"T.left\":{\"Kind\":\"keys\",\"Value\":\"Ctrl+Z\",\"Display\":\"撤销\",\"Enabled\":true},\"T.right\":{\"Kind\":\"keys\",\"Value\":\"Ctrl+Y\",\"Display\":\"重做\",\"Enabled\":true}}}");
@@ -97,9 +97,12 @@ namespace EdgePad
             Check(sb, "默认 左下角双击=下一首 / 三击=上一首",
                 se.Get("BL.tap2").Value == "MediaNext" && se.Get("BL.tap3").Value == "MediaPrev", ref pass, ref fail);
             Check(sb, "默认 右下角三击=未设置", se.Get("BR.tap3").Kind == "none", ref pass, ref fail);
-            Check(sb, "默认 右边缘双击=未设置", se.Get("R.tap2").Kind == "none", ref pass, ref fail);
-            Check(sb, "默认 双指画 X 停用 / 三指留空 / 五指启用",
-                !se.Get("PAD.x").Enabled && se.Get("PAD.drag3").Kind == "none" && se.Get("PAD.drag").Enabled, ref pass, ref fail);
+            Check(sb, "默认 右边缘双击=鼠标中键",
+                se.Get("R.tap2").Kind == "mouse" && se.Get("R.tap2").Value == "middle", ref pass, ref fail);
+            Check(sb, "默认 双指画 X 停用 / 三指手势与轨迹留空 / 五指启用",
+                !se.Get("PAD.x").Enabled && se.Get("PAD.l3").Kind == "none"
+                && se.Get("PAD.drag3").Kind == "none" && se.Get("PAD.pinchin3").Kind == "none"
+                && se.Get("PAD.pinchout3").Kind == "none" && se.Get("PAD.drag").Enabled, ref pass, ref fail);
 
             // F 绑定表分组齐全
             int swipe = 0, tap = 0, pad = 0, corners = 0;
@@ -110,7 +113,9 @@ namespace EdgePad
                 else if (def.Group == "pad") pad++;
                 if (def.Edge == "TL" || def.Edge == "TR" || def.Edge == "BL" || def.Edge == "BR") corners++;
             }
-            Check(sb, "滑动 8 项 / 点击 12 项 / 全板 9 项", swipe == 8 && tap == 12 && pad == 9,
+            // 全板 16 个槽位：五指 3 + 双指画手势 5 + 三指固定手势 3（拖动/捏合，v1.1.0 原版）
+            // + 三指画手势 5（独立绑定）。三角 / 方框已删除。
+            Check(sb, "滑动 8 项 / 点击 12 项 / 全板 16 项", swipe == 8 && tap == 12 && pad == 16,
                   ref pass, ref fail);
             Check(sb, "四个角落共 8 个动作", corners == 8, ref pass, ref fail);
 
