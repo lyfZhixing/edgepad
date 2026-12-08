@@ -25,6 +25,9 @@ namespace EdgePad
         public Dictionary<string, ActionSpec> Bindings { get; set; } = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
         public RadialSettings Radial { get; set; }
 
+        /// <summary>用户自录的三指/双指轨迹模板，跟着方案一起导出、导入、云同步。</summary>
+        public List<StrokeTemplate> StrokeTemplates { get; set; } = new List<StrokeTemplate>();
+
         public bool Enabled { get; set; } = true;
         public bool FreezeCursor { get; set; } = true;
         public bool SnapEdges { get; set; } = true;
@@ -99,7 +102,42 @@ namespace EdgePad
             p.TypingQuietMs = s.TypingQuietMs;
             p.DragGain = s.DragGain;
             p.Radial = s.Radial != null ? s.Radial.Clone() : RadialSettings.CreateDefault();
+            p.StrokeTemplates = CopyTemplates(s.StrokeTemplates);
             return p;
+        }
+
+        private static List<StrokeTemplate> CopyTemplates(List<StrokeTemplate> src)
+        {
+            var list = new List<StrokeTemplate>();
+            if (src == null) return list;
+            foreach (var t in src)
+                if (t != null) list.Add(t.Clone());
+            return list;
+        }
+
+        /// <summary>模板白名单校验：坐标必须是有效数值、动作走同一个动作白名单、Id 不能为空。</summary>
+        private static List<StrokeTemplate> SanitizeTemplates(List<StrokeTemplate> src)
+        {
+            var list = new List<StrokeTemplate>();
+            if (src == null) return list;
+            foreach (var t in src)
+            {
+                if (t == null) continue;
+                if (t.Xs == null || t.Ys == null || t.Xs.Length < 2 || t.Xs.Length != t.Ys.Length) continue;
+                bool ok = true;
+                for (int i = 0; i < t.Xs.Length && ok; i++)
+                {
+                    if (double.IsNaN(t.Xs[i]) || double.IsInfinity(t.Xs[i])
+                        || double.IsNaN(t.Ys[i]) || double.IsInfinity(t.Ys[i])) ok = false;
+                }
+                if (!ok) continue;
+                var c = t.Clone();
+                if (string.IsNullOrEmpty(c.Id)) c.Id = Guid.NewGuid().ToString("N");
+                if (string.IsNullOrEmpty(c.Name)) c.Name = "自录手势";
+                c.Action = c.Action == null ? Actions.None() : Sanitize(c.Action);
+                list.Add(c);
+            }
+            return list;
         }
 
         /// <summary>把方案应用到设置：只认已知绑定键，缺的键补默认，数值做合理范围夹取。</summary>
@@ -125,6 +163,7 @@ namespace EdgePad
                 s.Radial = Radial.Clone();
                 s.Radial.EnsureValid();
             }
+            s.StrokeTemplates = SanitizeTemplates(StrokeTemplates);
             s.Enabled = Enabled;
             s.FreezeCursor = FreezeCursor;
             s.SnapEdges = SnapEdges;
@@ -163,6 +202,7 @@ namespace EdgePad
                 foreach (var kv in Bindings)
                     if (kv.Value != null) p.Bindings[kv.Key] = kv.Value.Clone();
             }
+            p.StrokeTemplates = CopyTemplates(StrokeTemplates);
             return p;
         }
 
@@ -206,6 +246,16 @@ namespace EdgePad
 
                 merged.Bindings[key] = chosen != null ? chosen.Clone() : Actions.None();
             }
+
+            // 自录手势模板按 Id 合并：同 Id 本地优先（与绑定策略一致），云端独有的补进来
+            var seenTemplates = new HashSet<string>(StringComparer.Ordinal);
+            merged.StrokeTemplates = new List<StrokeTemplate>();
+            if (local.StrokeTemplates != null)
+                foreach (var t in local.StrokeTemplates)
+                    if (t != null && seenTemplates.Add(t.Id ?? "")) merged.StrokeTemplates.Add(t.Clone());
+            if (remote.StrokeTemplates != null)
+                foreach (var t in remote.StrokeTemplates)
+                    if (t != null && seenTemplates.Add(t.Id ?? "")) { merged.StrokeTemplates.Add(t.Clone()); adopted++; }
 
             merged.Enabled = Pick(local.Enabled, remote.Enabled, defaults.Enabled);
             merged.FreezeCursor = Pick(local.FreezeCursor, remote.FreezeCursor, defaults.FreezeCursor);
@@ -314,6 +364,7 @@ namespace EdgePad
                 case "mousedrag":
                 case "middledrag":
                 case "middleclick":
+                case "mouse":
                 case "windowcycle":
                 case "windowmax":
                 case "syslock":

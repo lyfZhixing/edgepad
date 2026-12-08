@@ -22,11 +22,13 @@ and **the cursor stays put** while an edge gesture runs, so the pointer never dr
 | Right edge | swipe up / down | scroll up / scroll down |
 | Top edge | swipe left / right | brightness − / brightness + (DDC/CI + WMI) |
 | Bottom edge | swipe left / right | back / forward (Alt+← / Alt+→) |
-| Edges | double tap | Left: mute · Top: snip screenshot (Win+Shift+S) · Bottom: play/pause · Right: unbound |
+| Edges | double tap | Left: mute · Top: snip screenshot (Win+Shift+S) · Bottom: play/pause · Right: middle mouse button (new installs only; existing configs keep their previous value) |
 | Corners | double / triple tap | Top-left ×2: Esc · Top-right ×2/×3: window / full screenshot · Bottom-left ×2/×3: next / prev track |
 | Whole pad | three-finger drag / pinch in / pinch out | unbound (warns to disable system 3-finger gestures; supports window drag, left-button drag, or shortcuts) |
+| Whole pad | three-finger draw L / X / circle / Z / S | unbound (coexists with 3-finger gestures: when any trace action is bound, three-finger movement is recognized as a trace first) |
 | Whole pad | five-finger drag / pinch | drag window (cursor follows, snaps on release) / maximize⇄minimize / maximize |
-| Whole pad | two-finger L / X / circle | lock screen / close window (disabled by default) / unbound |
+| Whole pad | two-finger L / X / circle / Z / S | lock screen / close window (disabled by default) / unbound |
+| Whole pad | custom recorded gestures | record any shape on the "Whole pad" page; bind actions for two-finger / three-finger separately |
 
 Every action can be remapped to any key chord, a command line, or a built-in action (volume, brightness, screenshot, media keys, window ops, left-button drag, scroll, lock screen),
 and each action has its own on/off switch.
@@ -136,9 +138,9 @@ dotnet publish -c Release -r win-x64 --self-contained true \
 ## Self-checks
 
 ```bash
-EdgePad.exe --selftest        # gesture state machine & video mode, 89 cases
+EdgePad.exe --selftest        # gesture state machine, video mode, numpad, radial menu, traces & recorded gestures, 156 cases
 EdgePad.exe --patterntest     # two-finger pattern recognition, 11 cases
-EdgePad.exe --migratetest     # settings migration, 25 cases
+EdgePad.exe --migratetest     # settings migration, 26 cases
 EdgePad.exe --brightnesstest  # screen brightness read/write check
 EdgePad.exe --batterytest     # wireless touchpad battery probe
 EdgePad.exe --perftest        # per-frame cost of the hot path
@@ -147,6 +149,8 @@ EdgePad.exe --updatecheck     # query the latest GitHub Release (writes updatete
 EdgePad.exe --videotest       # video-mode check: read the current media session, seek & pause once
 EdgePad.exe --profiletest     # profile check: import/export round-trip, validation, DPAPI
 EdgePad.exe --webdavtest URL  # WebDAV check: URL is the root; creates EdgePad/profile.json under it
+EdgePad.exe --hudtest         # gesture cheat-sheet HUD check (show / hide wiring)
+EdgePad.exe --soundtest       # sound rendering check (click / feedback sounds, writes soundtest.txt)
 ```
 
 ## License

@@ -27,6 +27,8 @@ namespace EdgePad
         private const int WM_RBUTTONDOWN = 0x0204;
         private const int WM_RBUTTONUP = 0x0205;
         private const int WM_RBUTTONDBLCLK = 0x0206;
+        private const int WM_MBUTTONDOWN = 0x0207;
+        private const int WM_XBUTTONDOWN = 0x020B;
         private const uint WM_QUIT = 0x0012;
 
         [StructLayout(LayoutKind.Sequential)]
@@ -224,20 +226,39 @@ namespace EdgePad
                         cb(x, y, now);
                     }
                 }
-                else if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK)
-                    && now <= Volatile.Read(ref _suppressUntilMs))
-                {
-                    _swallowed++;
-                    return new IntPtr(1);   // 吞掉
-                }
                 else if ((msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK)
                     && now <= Volatile.Read(ref _freezeUntilMs))
                 {
                     _swallowed++;
-                    return new IntPtr(1);   // 小键盘单指活跃期吞掉右键误触
+                    return new IntPtr(1);   // 小键盘单指活跃期吞掉右键误触（不发声）
+                }
+                else if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK)
+                {
+                    if (Environment.TickCount64 <= Volatile.Read(ref _suppressUntilMs))
+                    {
+                        _swallowed++;
+                        return new IntPtr(1);   // 吞掉
+                    }
+                    // 没被吞掉的左键按下 = 一次真实点击，补一声「哒」
+                    if (msg != WM_LBUTTONUP) EchoClick(msg, lParam);
+                }
+                else if (msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN)
+                {
+                    EchoClick(msg, lParam);
                 }
             }
             return CallNextHookEx(_hook, nCode, wParam, lParam);
+        }
+
+        /// <summary>按键按下时的声音回执。只对触摸板来的点击发声，判据在 <see cref="ClickSound"/> 里。</summary>
+        private static void EchoClick(int msg, IntPtr lParam)
+        {
+            try
+            {
+                var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                ClickSound.OnButtonDown(Environment.TickCount64, info.dwExtraInfo, msg, info.pt.x, info.pt.y);
+            }
+            catch { }
         }
     }
 }

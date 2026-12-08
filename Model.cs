@@ -59,7 +59,8 @@ namespace EdgePad
             new BindingDef { Key = "BR.tap3", Edge = "BR", Dir = "tap3", EdgeName = "右下角", DirName = "三击", Group = "tap" },
 
             // 全板
-            new BindingDef { Key = "PAD.drag3",     Edge = "PAD", Dir = "drag3",     EdgeName = "全板", DirName = "三指拖动", Group = "pad" },
+            // 全板：三指固定手势（v1.1.0 原版，原样保留）+ 五指
+            new BindingDef { Key = "PAD.drag3",     Edge = "PAD", Dir = "drag3",     EdgeName = "全板", DirName = "三指拖动",     Group = "pad" },
             new BindingDef { Key = "PAD.pinchin3",  Edge = "PAD", Dir = "pinchin3",  EdgeName = "全板", DirName = "三指向内捏合", Group = "pad" },
             new BindingDef { Key = "PAD.pinchout3", Edge = "PAD", Dir = "pinchout3", EdgeName = "全板", DirName = "三指向外捏合", Group = "pad" },
             new BindingDef { Key = "PAD.drag",      Edge = "PAD", Dir = "drag",      EdgeName = "全板", DirName = "五指拖动", Group = "pad" },
@@ -68,6 +69,14 @@ namespace EdgePad
             new BindingDef { Key = "PAD.l",      Edge = "PAD", Dir = "l",      EdgeName = "双指", DirName = "画 L",   Group = "pad" },
             new BindingDef { Key = "PAD.x",      Edge = "PAD", Dir = "x",      EdgeName = "双指", DirName = "画 X",   Group = "pad" },
             new BindingDef { Key = "PAD.circle", Edge = "PAD", Dir = "circle", EdgeName = "双指", DirName = "画圈",  Group = "pad" },
+            new BindingDef { Key = "PAD.z",      Edge = "PAD", Dir = "z",      EdgeName = "双指", DirName = "画 Z",   Group = "pad" },
+            new BindingDef { Key = "PAD.s",      Edge = "PAD", Dir = "s",      EdgeName = "双指", DirName = "画 S",   Group = "pad" },
+            // 三指轨迹：新增门类，与「三指手势」各用各的槽位（拖动让位规则见 Engine.HandleThree）
+            new BindingDef { Key = "PAD.l3",      Edge = "PAD", Dir = "l3",      EdgeName = "三指", DirName = "画 L",   Group = "pad" },
+            new BindingDef { Key = "PAD.x3",      Edge = "PAD", Dir = "x3",      EdgeName = "三指", DirName = "画 X",   Group = "pad" },
+            new BindingDef { Key = "PAD.circle3", Edge = "PAD", Dir = "circle3", EdgeName = "三指", DirName = "画圈",  Group = "pad" },
+            new BindingDef { Key = "PAD.z3",      Edge = "PAD", Dir = "z3",      EdgeName = "三指", DirName = "画 Z",   Group = "pad" },
+            new BindingDef { Key = "PAD.s3",      Edge = "PAD", Dir = "s3",      EdgeName = "三指", DirName = "画 S",   Group = "pad" },
         };
 
         public static BindingDef Find(string key)
@@ -76,9 +85,14 @@ namespace EdgePad
             return null;
         }
 
+        /// <summary>三指槽位（固定手势 + 轨迹 + 自录三指模板）。系统三指手势仍会抢事件，设置这些动作时同样要提醒用户先关掉系统手势。</summary>
         public static bool IsThreeFinger(string key)
         {
-            return key == "PAD.drag3" || key == "PAD.pinchin3" || key == "PAD.pinchout3";
+            if (key == "PAD.drag3" || key == "PAD.pinchin3" || key == "PAD.pinchout3"
+                || key == "PAD.l3" || key == "PAD.x3" || key == "PAD.circle3"
+                || key == "PAD.z3" || key == "PAD.s3") return true;
+            // 自录模板的三指绑定键（stroke3.*）同样走三指冲突提醒与确认流程
+            return key != null && key.StartsWith("stroke3.", StringComparison.Ordinal);
         }
     }
 
@@ -108,6 +122,15 @@ namespace EdgePad
             new Preset { Id = "tab.next",   Name = "下一个标签",      Value = "Ctrl+Tab" },
             new Preset { Id = "nav.back",   Name = "后退",            Value = "Alt+Left" },
             new Preset { Id = "nav.fwd",    Name = "前进",            Value = "Alt+Right" },
+
+            // 鼠标按键：EdgePad 原来只有左键（拖动用），中键/右键/侧键是这次补上的。
+            // 中键不单独设预设——沿用上游的 middleclick（圆盘编辑器也认它），避免下拉列表出现两条「中键」。
+            new Preset { Id = "mouse.right",   Name = "鼠标右键",            Kind = "mouse", Value = "right" },
+            new Preset { Id = "mouse.left",    Name = "鼠标左键单击",        Kind = "mouse", Value = "left" },
+            new Preset { Id = "mouse.back",    Name = "鼠标后退键（侧键 1）", Kind = "mouse", Value = "back" },
+            new Preset { Id = "mouse.forward", Name = "鼠标前进键（侧键 2）", Kind = "mouse", Value = "forward" },
+            new Preset { Id = "wheel.left",    Name = "横向滚动 左",         Kind = "scroll", Value = "left" },
+            new Preset { Id = "wheel.right",   Name = "横向滚动 右",         Kind = "scroll", Value = "right" },
             new Preset { Id = "windowdrag", Name = "拖动窗口",        Kind = "windowdrag", Value = "" },
             new Preset { Id = "mousedrag",  Name = "模拟左键拖拽",     Kind = "mousedrag", Value = "" },
             new Preset { Id = "middledrag", Name = "模拟中键拖拽",     Kind = "middledrag", Value = "" },
@@ -188,6 +211,18 @@ namespace EdgePad
         public bool TypingPauseAll { get; set; } = true; // 打字期间暂停全部手势
         public bool SuppressEdgeTapClick { get; set; } = true; // 边缘双击时屏蔽系统的点按点击
         public bool ShakeCursor { get; set; } = true;          // 仿 macOS：快速晃动鼠标/光标自动放大定位
+        public bool HudVisible { get; set; } = true;           // 手势速查表 HUD（常驻屏幕边，可关）
+        public string HudEdge { get; set; } = "right";         // left / right / top / bottom / free（停在屏幕中间）
+        public double HudOffset { get; set; } = 0.5;           // 沿这条边的位置，0~1（按可用高度/宽度比例存，换分辨率也不跑偏）
+        public double HudFreeX { get; set; }                   // free 状态下的胶囊左上角，绝对屏幕坐标
+        public double HudFreeY { get; set; }
+        public bool StrokeEnabled { get; set; } = true;        // 双指画手势（模板匹配）
+        public List<StrokeTemplate> StrokeTemplates { get; set; } = new List<StrokeTemplate>(); // 用户自录的模板
+        public int StrokeMinScore { get; set; } = (int)StrokeMatcher.DefaultMinScore;
+        public int StrokeMinGap { get; set; } = (int)StrokeMatcher.DefaultMinGap;
+        public bool SoundFeedback { get; set; } = true;        // 手势声音回执（替代物理震动）
+        public bool ClickSound { get; set; } = true;           // 触摸板点按的「哒」声（物理鼠标不响）
+        public int SoundVolume { get; set; } = 60;             // 声音反馈音量 0~100
         public bool StartWithWindows { get; set; } = true;      // 开机自启（默认开启，写 HKCU Run，带 --tray 静默启动；用户可随时关闭）
         public bool MinimizeToTray { get; set; } = true;        // 最小化 / 关窗时收进托盘
         public bool AutoCheckUpdates { get; set; } = true;      // 启动后自动去 GitHub 查新版本
@@ -218,7 +253,7 @@ namespace EdgePad
         public static Settings CreateDefault()
         {
             var s = new Settings();
-            s.Schema = 7;
+            s.Schema = 8;
             s.ProfileSavedAt = DateTime.UtcNow;
             s.Bindings["L.up"] = Actions.FromPreset("vol.up");
             s.Bindings["L.down"] = Actions.FromPreset("vol.down");
@@ -229,7 +264,7 @@ namespace EdgePad
             s.Bindings["B.left"] = Actions.FromPreset("nav.back");
             s.Bindings["B.right"] = Actions.FromPreset("nav.fwd");
             s.Bindings["L.tap2"] = Actions.FromPreset("vol.mute");
-            s.Bindings["R.tap2"] = Actions.None();          // 右边缘双击默认留空
+            s.Bindings["R.tap2"] = Actions.FromPreset("middleclick");   // 右边缘双击 = 中键（原来留空）
             s.Bindings["T.tap2"] = Actions.FromPreset("shot");
             s.Bindings["B.tap2"] = Actions.FromPreset("media.play");
 
@@ -243,10 +278,7 @@ namespace EdgePad
             s.Bindings["BR.tap2"] = Actions.None();
             s.Bindings["BR.tap3"] = Actions.None();
 
-            // 三指与五指保留原始默认配置
-            s.Bindings["PAD.drag3"] = Actions.None();                    // 三指拖动默认留空（开启前需关闭系统三指手势）
-            s.Bindings["PAD.pinchin3"] = Actions.None();                 // 三指向内捏合默认留空
-            s.Bindings["PAD.pinchout3"] = Actions.None();                // 三指向外捏合默认留空
+            // 五指保留原始默认配置
             s.Bindings["PAD.drag"] = Actions.FromPreset("windowdrag");
             s.Bindings["PAD.pinchin"] = Actions.FromPreset("wincycle");
             s.Bindings["PAD.pinchout"] = Actions.FromPreset("winmaxwin");
@@ -257,6 +289,18 @@ namespace EdgePad
             s.Bindings["PAD.x"] = px;
             var pc = Actions.None(); pc.Enabled = false;
             s.Bindings["PAD.circle"] = pc;
+
+            // 三指固定手势：默认全部留空（开启前需关闭系统三指手势）
+            s.Bindings["PAD.drag3"] = Actions.None();
+            s.Bindings["PAD.pinchin3"] = Actions.None();
+            s.Bindings["PAD.pinchout3"] = Actions.None();
+
+            // 三指轨迹：默认全部留空，避免和系统三指手势冲突时误动作
+            s.Bindings["PAD.l3"] = Actions.None();
+            s.Bindings["PAD.x3"] = Actions.None();
+            s.Bindings["PAD.circle3"] = Actions.None();
+            s.Bindings["PAD.z3"] = Actions.None();
+            s.Bindings["PAD.s3"] = Actions.None();
             return s;
         }
 
@@ -360,6 +404,35 @@ namespace EdgePad
                 s.Schema = 6;
             }
 
+            // 迁移 7：右边缘双击的默认值只对「新装用户」生效（CreateDefault 给中键）。
+            // 老配置缺这个键时显式钉住留空，防止后面的「缺键补默认」循环把中键塞进来：
+            // 作者文档明确写过右边缘双击默认留空是刻意的（叠加容易误触），
+            // 老用户已经习惯了留空行为，升级后被悄悄塞一个中键反而是惊吓。
+            // 键已存在的一律不动（含被前面迁移清空/停用的，保留它们的开关状态）。
+            // 注意：这里用 Schema < 8 且不提前升 Schema——否则会把下面上游的
+            // 「Radial.HoldMs 240→400」（Schema < 7）变成死代码。统一在末尾升到 8。
+            if (s.Schema < 8)
+            {
+                if (!s.Bindings.ContainsKey("R.tap2"))
+                    s.Bindings["R.tap2"] = Actions.None();
+
+                // 旧的「鼠标中键」预设（Kind=mouse, Value=middle）收敛到上游的 middleclick：
+                // 圆盘编辑器只认 middleclick，下拉列表也不再有两条重复的中键。
+                // 保留用户原来的启用状态。
+                foreach (var key in new List<string>(s.Bindings.Keys))
+                {
+                    var b = s.Bindings[key];
+                    if (b != null && b.Kind == "mouse"
+                        && string.Equals(b.Value, "middle", StringComparison.OrdinalIgnoreCase))
+                    {
+                        bool en = b.Enabled;
+                        var nc = Actions.FromPreset("middleclick");
+                        nc.Enabled = en;
+                        s.Bindings[key] = nc;
+                    }
+                }
+            }
+
             // 迁移：新版本新增的绑定键从此补上，用户已改过的键保持不变
             var defaults = CreateDefault();
             foreach (var kv in defaults.Bindings)
@@ -374,8 +447,10 @@ namespace EdgePad
             if (s.Schema < 7)
             {
                 if (s.Radial.HoldMs == 240) s.Radial.HoldMs = 400;
-                s.Schema = 7;
             }
+
+            // 所有分步迁移跑完后统一升到当前版本号
+            if (s.Schema < 8) s.Schema = 8;
 
             if (s.ProfileSavedAt == default(DateTime))
             {

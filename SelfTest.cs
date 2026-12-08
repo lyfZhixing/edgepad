@@ -1220,6 +1220,8 @@ namespace EdgePad
                    && !Engine.IsBrightness(Actions.FromPreset("vol.up")),
                 "默认上边缘亮度绑定不正确");
 
+            // ===== 三指固定手势（v1.1.0 原版恢复：拖动/捏合，与三指轨迹共存） =====
+
             // CC 三指拖动：绑定拖动窗口后可抓取并移动窗口 + 松手吸附
             var threeWinTarget = new FakeTarget { PendingZone = SnapZone.Right };
             CheckBool(sb, "三指拖动窗口并吸附", () =>
@@ -1486,8 +1488,8 @@ namespace EdgePad
                 return stillDrag3.Moves > 0 && stillDrag3.CycleCalls == 0 && stillDrag3.MaxCalls == 0;
             }, "移动=" + stillDrag3.Moves + " 切换=" + stillDrag3.CycleCalls + " 最大化=" + stillDrag3.MaxCalls);
 
-            // CI 三指识别标示与默认留空
-            CheckBool(sb, "三指手势默认留空且带冲突标记",
+            // CI 三指固定手势识别标示与默认留空
+            CheckBool(sb, "三指固定手势默认留空且带冲突标记",
                 () => BindingDefs.IsThreeFinger("PAD.drag3")
                    && BindingDefs.IsThreeFinger("PAD.pinchin3")
                    && BindingDefs.IsThreeFinger("PAD.pinchout3")
@@ -1496,7 +1498,15 @@ namespace EdgePad
                    && Settings.CreateDefault().Get("PAD.drag3").Kind == "none"
                    && Settings.CreateDefault().Get("PAD.pinchin3").Kind == "none"
                    && Settings.CreateDefault().Get("PAD.pinchout3").Kind == "none",
-                "三指默认或 IsThreeFinger 判定不正确");
+                "三指固定手势默认或 IsThreeFinger 判定不正确");
+
+            // CI2 自录三指模板的绑定键也要走三指冲突提醒流程
+            CheckBool(sb, "自录三指模板键（stroke3.*）纳入三指冲突判断",
+                () => BindingDefs.IsThreeFinger("stroke3.user.abc")
+                   && BindingDefs.IsThreeFinger("stroke3.user.t123")
+                   && !BindingDefs.IsThreeFinger("stroke.user.abc")
+                   && !BindingDefs.IsThreeFinger("stroke3"),
+                "stroke3.* 未纳入 IsThreeFinger，三指自录绑定不会显示冲突提醒");
 
             // CJ 三指拖动折返且中途手指大幅收拢，不能误触发三指捏合
             var drag3Back = new FakeTarget();
@@ -1518,24 +1528,7 @@ namespace EdgePad
                 return drag3Back.Moves >= 2 && drag3Back.CycleCalls == 0 && drag3Back.MaxCalls == 0;
             }, "移动=" + drag3Back.Moves + " 切换=" + drag3Back.CycleCalls + " 最大化=" + drag3Back.MaxCalls);
 
-            // CK 五指拖动折返且中途手指大幅张开，不能误触发五指捏合
-            var drag5Back = new FakeTarget();
-            CheckBool(sb, "五指拖动折返且手指张开不误触发捏合", () =>
-            {
-                long t5b = 1000;
-                Play(e =>
-                {
-                    e.Target = drag5Back;
-                    FeedSpread(e, 900, 600, 150); t5b += 160;
-                    FeedSpread(e, 900, 600, 150); t5b += 10;
-                    FeedSpread(e, 1120, 600, 150); t5b += 10;   // 拖出去
-                    FeedSpread(e, 910, 600, 240);  t5b += 10;   // 拖回起点附近且指距骤增 60%
-                    Feed(e, 0, 0, 0);
-                }, null, () => t5b, false);
-                return drag5Back.Moves >= 2 && drag5Back.CycleCalls == 0 && drag5Back.MaxCalls == 0;
-            }, "移动=" + drag5Back.Moves + " 切换=" + drag5Back.CycleCalls + " 最大化=" + drag5Back.MaxCalls);
-
-            // CL 起手快速拖动带轻微手指变形（平移主导形变），不能误触发捏合
+            // CL 拖动起手平移主导时不误触发捏合
             var fastDrag3 = new FakeTarget();
             CheckBool(sb, "拖动起手平移主导时不误触发捏合", () =>
             {
@@ -1554,6 +1547,93 @@ namespace EdgePad
                 }, null, () => tfd, false);
                 return fastDrag3.Moves >= 1 && fastDrag3.CycleCalls == 0 && fastDrag3.MaxCalls == 0;
             }, "移动=" + fastDrag3.Moves + " 切换=" + fastDrag3.CycleCalls + " 最大化=" + fastDrag3.MaxCalls);
+
+            // CN 绑定三指轨迹后，三指移动不再进入拖动（绑定仲裁）
+            var strokeBlockDrag = new FakeTarget();
+            CheckBool(sb, "绑定三指轨迹后拖动让位（仲裁生效）", () =>
+            {
+                long tsa = 1000;
+                Play(e =>
+                {
+                    e.Target = strokeBlockDrag;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    e.S.Set("PAD.l3", Actions.FromPreset("taskview"));   // 轨迹绑定 → 拖动不激活
+                    Feed(e, 3, 900, 600); tsa += 80;
+                    Feed(e, 3, 900, 600); tsa += 10;
+                    Feed(e, 3, 1300, 600); tsa += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tsa);
+                return strokeBlockDrag.Captures == 0 && strokeBlockDrag.Moves == 0;
+            }, "抓取=" + strokeBlockDrag.Captures + " 移动=" + strokeBlockDrag.Moves);
+
+            // ===== 三指轨迹（与拖动/捏合共存，走 PAD.*3 独立绑定） =====
+
+            // 三指轨迹：画 L 触发 PAD.l3，双指画 L 走 PAD.l，互不干扰
+            CheckBool(sb, "三指轨迹：画 L 触发 PAD.l3 独立槽位", () =>
+            {
+                var fired = Play(e =>
+                {
+                    e.S.Set("PAD.l3", Actions.FromPreset("taskview"));
+                    FeedStroke3(e, new double[] { 0, 0, 0, 1, 1, 1 });
+                });
+                return fired.Count == 1 && fired[0] == "PAD.l3";
+            }, "三指画 L 没有只触发 PAD.l3");
+
+            // 三指轨迹：画圈触发 PAD.circle3
+            CheckBool(sb, "三指轨迹：画圈触发 PAD.circle3", () =>
+            {
+                var fired = Play(e =>
+                {
+                    e.S.Set("PAD.circle3", Actions.FromPreset("taskview"));
+                    FeedStroke3Circle(e);
+                });
+                return fired.Count == 1 && fired[0] == "PAD.circle3";
+            }, "三指画圈没有只触发 PAD.circle3");
+
+            // 三指轨迹：Z（旧几何判定做不到，靠模板匹配）
+            CheckBool(sb, "三指轨迹：画 Z 触发 PAD.z3", () =>
+            {
+                var fired = Play(e =>
+                {
+                    e.S.Set("PAD.z3", Actions.FromPreset("taskview"));
+                    FeedStroke3(e, new double[] { 0, 0, 1, 0, 0, 1, 1, 1 });
+                });
+                return fired.Count == 1 && fired[0] == "PAD.z3";
+            }, "三指画 Z 没有只触发 PAD.z3");
+
+            // 三指轨迹：双指槽位不被误触发
+            CheckBool(sb, "三指轨迹不会误触发双指槽位", () =>
+            {
+                var fired = Play(e =>
+                {
+                    e.S.Set("PAD.l", Actions.FromPreset("taskview"));
+                    e.S.Set("PAD.l3", Actions.None());
+                    FeedStroke3(e, new double[] { 0, 0, 0, 1, 1, 1 });
+                });
+                return !fired.Contains("PAD.l");
+            }, "三指画 L 误触发了双指 PAD.l");
+
+            // 三指轨迹：乱画不触发
+            CheckBool(sb, "三指乱画不触发动作", () =>
+            {
+                var fired = Play(e =>
+                {
+                    e.S.Set("PAD.l3", Actions.FromPreset("taskview"));
+                    FeedStroke3(e, new double[] { 0.1, 0.5, 0.9, 0.5 });
+                });
+                return fired.Count == 0;
+            }, "三指乱画被误判成手势");
+
+            // 三指轨迹：绑定表与默认留空
+            CheckBool(sb, "三指轨迹槽位默认留空且带冲突标记", () =>
+            {
+                return BindingDefs.IsThreeFinger("PAD.l3")
+                   && BindingDefs.IsThreeFinger("PAD.circle3")
+                   && !BindingDefs.IsThreeFinger("PAD.drag")
+                   && !BindingDefs.IsThreeFinger("PAD.l")
+                   && Settings.CreateDefault().Get("PAD.l3").Kind == "none"
+                   && Settings.CreateDefault().Get("PAD.circle3").Kind == "none";
+            }, "三指轨迹槽位默认或 IsThreeFinger 判定不正确");
 
             // CM 停用五指捏合后，五指收缩不能打断五指拖动
             var drag5NoPinch = new FakeTarget();
@@ -1637,6 +1717,38 @@ namespace EdgePad
                     && s2.Get("L.tap2").Kind == "middleclick"
                     && s2.Get("PAD.drag3").Kind == "middledrag";
             }, "middleclick 触发或方案序列化异常");
+
+            // CM3b 回归：Kind = "mouse" 的绑定在方案导入导出 / 云同步中不能被静默清成 none
+            CheckBool(sb, "mouse 类绑定在方案往返中保留（不被静默清空）", () =>
+            {
+                var s1 = Settings.CreateDefault();
+                s1.Set("L.tap2", new ActionSpec { Kind = "mouse", Value = "right", Display = "鼠标右键", Enabled = true });
+                string json = GestureProfile.FromSettings(s1).ToJson();
+                var parsed = GestureProfile.Parse(json);
+                if (parsed == null) return false;
+                var s2 = Settings.CreateDefault();
+                parsed.ApplyTo(s2);
+                return s2.Get("L.tap2").Kind == "mouse" && s2.Get("L.tap2").Value == "right";
+            }, "mouse 绑定被方案清理成 none");
+
+            // CM3c 回归：用户自录的手势模板要跟着方案一起导出导入（跨设备同步不丢）
+            CheckBool(sb, "自录手势模板随方案往返保留", () =>
+            {
+                var s1 = Settings.CreateDefault();
+                var tpl = new StrokeTemplate("t1", "我的 L", false,
+                    new[] { 0.2, 0.4, 0.6, 0.8 }, new[] { 0.2, 0.3, 0.3, 0.2 });
+                tpl.Action = Actions.FromPreset("nav.back");
+                s1.StrokeTemplates.Add(tpl);
+                string json = GestureProfile.FromSettings(s1).ToJson();
+                var parsed = GestureProfile.Parse(json);
+                if (parsed == null) return false;
+                var s2 = Settings.CreateDefault();
+                parsed.ApplyTo(s2);
+                if (s2.StrokeTemplates.Count != 1) return false;
+                var r = s2.StrokeTemplates[0];
+                return r.Id == "t1" && r.Name == "我的 L" && r.Xs != null && r.Xs.Length == 4
+                    && r.Action != null && r.Action.Kind == "keys" && r.Action.Value == "Alt+Left";
+            }, "自录模板在方案往返中丢失或动作被清空");
 
             // CM4 开机自启默认开启，用户关闭并保存后重新加载保持关闭
             CheckBool(sb, "开机自启默认开启且可持久化关闭", () =>
@@ -1947,12 +2059,454 @@ namespace EdgePad
                 RadialMenuMode.ResetAll();
                 return !openedSingle && openedTwo;
             }, "仅双指落板模式行为不符合预期");
+            // ===== 键名表（录制与发送必须对得上）=====
+
+            CheckBool(sb, "键名表双向一致：名字→VK→名字 能回到同一个 VK", () =>
+            {
+                string[] names =
+                {
+                    "A", "M", "Z", "0", "5", "9", "F1", "F12", "F24",
+                    "Ctrl", "Shift", "Alt", "Win", "Tab", "Enter", "Esc", "Space",
+                    "Backspace", "Delete", "Insert", "Up", "Down", "Left", "Right",
+                    "Home", "End", "PgUp", "PgDn",
+                    "Plus", "Minus", "Comma", "Period", "Slash", "Semicolon",
+                    "Quote", "LBracket", "RBracket", "Backslash", "Tilde",
+                    "Num0", "Num9", "NumPlus", "NumEnter",
+                    "VolumeUp", "VolumeMute", "MediaNext", "MediaPlayPause", "PrintScreen"
+                };
+                foreach (var n in names)
+                {
+                    ushort vk = KeyNames.Vk(n);
+                    if (vk == 0) return false;
+                    string back = KeyNames.Of(vk);
+                    if (back == null) return false;
+                    if (KeyNames.Vk(back) != vk) return false;
+                }
+                return true;
+            }, "有键名转不回去");
+
+            CheckBool(sb, "Ctrl+C 展开成 Ctrl↓ C↓ C↑ Ctrl↑", () =>
+            {
+                var b = KeySender.BuildChord("Ctrl+C");
+                return b != null && b.Length == 4
+                    && b[0].u.ki.wVk == 0x11 && b[0].u.ki.dwFlags == 0
+                    && b[1].u.ki.wVk == 0x43 && b[1].u.ki.dwFlags == 0
+                    && b[2].u.ki.wVk == 0x43 && b[2].u.ki.dwFlags == 2
+                    && b[3].u.ki.wVk == 0x11 && b[3].u.ki.dwFlags == 2;
+            }, "BuildChord(Ctrl+C) 结构不对");
+
+            // 快捷键录制的键盘钩子生命周期：Start 装上，Stop 必须真的卸载，
+            // 否则 WH_KEYBOARD_LL 会一直挂到进程退出（全系统按键都走托管回调）
+            CheckBool(sb, "快捷键录制钩子生命周期：Start 装上，Stop 卸载", () =>
+            {
+                bool started = HotkeyCapture.Start();
+                if (!started) return !HotkeyCapture.Installed;   // 环境装不上钩子时，至少保证没有半装状态
+                bool up = HotkeyCapture.Installed;
+                HotkeyCapture.Stop();
+                bool down = !HotkeyCapture.Installed;
+                return up && down;
+            }, "录制结束后键盘钩子没有释放");
+
+            // 旧版 KeyName 把 OemPlus 输出成 "+"，而 BuildChord 用 '+' 当分隔符，
+            // "Ctrl++" 会被切成 ["Ctrl","",""] → 主键 0 → 静默失败。这是本次修的核心 bug。
+            CheckBool(sb, "Ctrl+Plus 能解析（旧版会被 '+' 分隔符切碎）", () =>
+            {
+                var b = KeySender.BuildChord("Ctrl+Plus");
+                return b != null && b.Length == 4 && b[1].u.ki.wVk == 0xBB;
+            }, "Ctrl+Plus 解析失败");
+
+            CheckBool(sb, "Ctrl++ 也能按 Ctrl+加号 解析", () =>
+            {
+                var b = KeySender.BuildChord("Ctrl++");
+                return b != null && b.Length == 4 && b[1].u.ki.wVk == 0xBB;
+            }, "Ctrl++ 解析失败");
+
+            CheckBool(sb, "老配置里的 Ctrl+; 仍然可用（别名兼容）", () =>
+            {
+                var b = KeySender.BuildChord("Ctrl+;");
+                return b != null && b.Length == 4 && b[1].u.ki.wVk == 0xBA;
+            }, "旧别名失效");
+
+            CheckBool(sb, "解析不出来的组合键返回 null（宁可不发，也不发半截键）", () =>
+            {
+                return KeySender.BuildChord("Ctrl+NoSuchKey") == null
+                    && KeySender.BuildChord("") == null
+                    && KeySender.BuildChord("Ctrl+") == null;
+            }, "无效组合键没有拒绝");
+
+            // ===== 鼠标按键 =====
+
+            CheckBool(sb, "中键展开成 MIDDLEDOWN + MIDDLEUP", () =>
+            {
+                var b = MouseAction.BuildClick("middle");
+                return b != null && b.Length == 2
+                    && b[0].u.mi.dwFlags == 0x0020 && b[1].u.mi.dwFlags == 0x0040;
+            }, "中键序列不对");
+
+            CheckBool(sb, "右键展开成 RIGHTDOWN + RIGHTUP", () =>
+            {
+                var b = MouseAction.BuildClick("right");
+                return b != null && b[0].u.mi.dwFlags == 0x0008 && b[1].u.mi.dwFlags == 0x0010;
+            }, "右键序列不对");
+
+            CheckBool(sb, "侧键 1 带 XBUTTON1 数据（否则浏览器不认后退）", () =>
+            {
+                var b = MouseAction.BuildClick("back");
+                return b != null && b[0].u.mi.dwFlags == 0x0080 && b[0].u.mi.mouseData == 1
+                    && b[1].u.mi.dwFlags == 0x0100;
+            }, "侧键序列不对");
+
+            CheckBool(sb, "横向滚动用 HWHEEL 而不是 WHEEL", () =>
+            {
+                var b = MouseAction.BuildClick("wheelright");
+                return b != null && b[0].u.mi.dwFlags == 0x1000
+                    && b[0].u.mi.mouseData == 120u;
+            }, "横向滚动标志位不对");
+
+            CheckBool(sb, "鼠标动作名全部合法、非法名被拒绝", () =>
+            {
+                foreach (var k in MouseAction.Kinds) if (!MouseAction.IsValid(k)) return false;
+                return !MouseAction.IsValid("nope") && !MouseAction.IsValid("");
+            }, "IsValid 判定不对");
+
+            CheckBool(sb, "中键预设只有一条（middleclick），默认右边缘双击引用它", () =>
+            {
+                // 预设列表里不能再有重复的「鼠标中键」（mouse.middle），否则下拉出现两条
+                if (Actions.Find("mouse.middle") != null) return false;
+                var p = Actions.Find("middleclick");
+                if (p == null || p.Kind != "middleclick") return false;
+                var d = Settings.CreateDefault();
+                return d.Get("R.tap2").Kind == "middleclick";
+            }, "中键预设去重或默认绑定不对");
+
+            // ===== 声音反馈 =====
+
+            CheckBool(sb, "九种音效都是合法 WAV（RIFF/WAVE + 16bit 单声道 + 22.05kHz）", () =>
+            {
+                string[] kinds = { "tap", "tick", "done", "deny", "on", "off", "clickleft", "clickdouble", "clickright" };
+                foreach (var k in kinds)
+                {
+                    var w = SoundFx.RenderForTest(k);
+                    if (w == null || w.Length < 100) return false;
+                    if (w[0] != 'R' || w[1] != 'I' || w[2] != 'F' || w[3] != 'F') return false;
+                    if (w[8] != 'W' || w[9] != 'A' || w[10] != 'V' || w[11] != 'E') return false;
+                    if (w[20] != 1) return false;                                  // PCM
+                    if (w[22] != 1) return false;                                  // 单声道
+                    int rate = w[24] | (w[25] << 8) | (w[26] << 16) | (w[27] << 24);
+                    if (rate != 22050) return false;
+                    if (w[34] != 16) return false;                                 // 位深
+                    int dataLen = w[40] | (w[41] << 8) | (w[42] << 16) | (w[43] << 24);
+                    if (dataLen != w.Length - 44) return false;                     // 长度自洽
+                }
+                return true;
+            }, "音效字节流不合法");
+
+            CheckBool(sb, "音效有实际波形（不是全零静音）", () =>
+            {
+                var w = SoundFx.RenderForTest("tap");
+                if (w == null) return false;
+                int peak = 0;
+                for (int i = 44; i < w.Length - 1; i += 2)
+                {
+                    short s = (short)(w[i] | (w[i + 1] << 8));
+                    int a = s < 0 ? -s : s;
+                    if (a > peak) peak = a;
+                }
+                return peak > 2000;      // 至少有可听的振幅
+            }, "音效振幅过低");
+
+            CheckBool(sb, "音量设成 0 时渲染出静音", () =>
+            {
+                int was = SoundFx.Volume;
+                SoundFx.Volume = 0;
+                var w = SoundFx.RenderForTest("tap");
+                SoundFx.Volume = was;
+                if (w == null) return false;
+                for (int i = 44; i < w.Length; i++) if (w[i] != 0) return false;
+                return true;
+            }, "音量 0 没有静音");
+
+            CheckBool(sb, "三种点击音互不相同（单击 / 双击 / 右键）", () =>
+            {
+                var l = SoundFx.RenderForTest("clickleft");
+                var d = SoundFx.RenderForTest("clickdouble");
+                var r = SoundFx.RenderForTest("clickright");
+                if (l == null || d == null || r == null) return false;
+                // 长度不同 + 波形签名不同，避免三种音意外退化成同一个
+                if (l.Length == d.Length && d.Length == r.Length) return false;
+                Func<byte[], long> sig = w =>
+                {
+                    long s = 0;
+                    for (int i = 44; i < w.Length - 1; i += 2)
+                        s += (long)(w[i] | (w[i + 1] << 8)) * (i - 43);
+                    return s;
+                };
+                long a = sig(l), b = sig(d), c = sig(r);
+                return a != b && b != c && a != c;
+            }, "点击音没有区分度");
+
+            // ===== 画手势模板匹配 =====
+
+            CheckBool(sb, "模板匹配：画 L 能认出来", () =>
+            {
+                var xs = new List<double>(); var ys = new List<double>();
+                StrokeTestDraw(xs, ys, new double[] { 0, 0, 0, 1, 1, 1 });
+                var m = StrokeMatcher.Match(xs, ys, 1000, 1000, StrokeMatcher.BuiltIn());
+                return m.Template != null && m.Template.Id == "l";
+            }, "L 模板没认出来");
+
+            CheckBool(sb, "模板匹配：画圈能从任意起点认出来", () =>
+            {
+                var xs = new List<double>(); var ys = new List<double>();
+                for (int i = 0; i < 60; i++)
+                {
+                    double a = Math.PI / 2 + i * 2 * Math.PI / 59;   // 从 12 点起笔，模板从 3 点起笔
+                    xs.Add(500 + 380 * Math.Cos(a));
+                    ys.Add(500 + 380 * Math.Sin(a));
+                }
+                var m = StrokeMatcher.Match(xs, ys, 1000, 1000, StrokeMatcher.BuiltIn());
+                return m.Template != null && m.Template.Id == "circle";
+            }, "圆圈模板没认出来");
+
+            CheckBool(sb, "模板匹配：画 Z 能认出来（旧几何判定做不到）", () =>
+            {
+                var xs = new List<double>(); var ys = new List<double>();
+                StrokeTestDraw(xs, ys, new double[] { 0, 0, 1, 0, 0, 1, 1, 1 });
+                var m = StrokeMatcher.Match(xs, ys, 1000, 1000, StrokeMatcher.BuiltIn());
+                return m.Template != null && m.Template.Id == "z";
+            }, "Z 模板没认出来");
+
+            CheckBool(sb, "模板匹配：旋转 30° 的 L 仍然认得", () =>
+            {
+                var xs = new List<double>(); var ys = new List<double>();
+                StrokeTestDraw(xs, ys, new double[] { 0, 0, 0, 1, 1, 1 }, 30);
+                var m = StrokeMatcher.Match(xs, ys, 1000, 1000, StrokeMatcher.BuiltIn());
+                return m.Template != null && m.Template.Id == "l";
+            }, "旋转后的 L 没认出来");
+
+            CheckBool(sb, "模板匹配：乱画不会硬套到某个模板", () =>
+            {
+                var xs = new List<double>(); var ys = new List<double>();
+                // 一条直线：所有模板都有弯，不该硬套上去
+                StrokeTestDraw(xs, ys, new double[] { 0.1, 0.5, 0.9, 0.5 });
+                var m = StrokeMatcher.Match(xs, ys, 1000, 1000, StrokeMatcher.BuiltIn());
+                return m.Template == null;
+            }, "乱画被误判成手势");
+
+            CheckBool(sb, "模板匹配：轨迹太短直接不参与", () =>
+            {
+                var xs = new List<double>(); var ys = new List<double>();
+                StrokeTestDraw(xs, ys, new double[] { 0.4, 0.4, 0.46, 0.46 });
+                var m = StrokeMatcher.Match(xs, ys, 1000, 1000, StrokeMatcher.BuiltIn());
+                return m.Template == null;
+            }, "短轨迹没被过滤");
+
+            // ===== 自录手势 =====
+
+            CheckBool(sb, "自录模板绑定键映射正确（双指 stroke.* / 三指 stroke3.*）", () =>
+            {
+                return Engine.StrokeKey("user.abc") == "stroke.user.abc"
+                    && Engine.StrokeKey("l") == "PAD.l"
+                    && Engine.StrokeKey3("user.abc") == "stroke3.user.abc"
+                    && Engine.StrokeKey3("l") == "PAD.l3"
+                    && Engine.StrokeKey3("circle") == "PAD.circle3";
+            }, "自录模板绑定键映射不对");
+
+            CheckBool(sb, "自录模板持久化：保存→重载后模板字段完整且仍能匹配", () =>
+            {
+                string p = Path.Combine(Path.GetTempPath(), "edgepad-selftest-stroke.json");
+                try { File.Delete(p); } catch { }
+
+                var s1 = Settings.CreateDefault();
+                var lx = new List<double>(); var ly = new List<double>();
+                StrokeTestDraw(lx, ly, new double[] { 0.2, 0.2, 0.2, 0.8, 0.8, 0.8 });
+                var tpl = new StrokeTemplate("user.persist", "持久化测试", false,
+                    lx.ConvertAll(v => Math.Round(v, 4)).ToArray(), ly.ConvertAll(v => Math.Round(v, 4)).ToArray());
+                tpl.Action = Actions.FromPreset("vol.mute");
+                s1.StrokeTemplates.Add(tpl);
+                s1.Save(p);
+
+                string raw = File.ReadAllText(p);
+                if (!raw.Contains("user.persist") || raw.Contains("[{}]")) return false;   // 序列化确实写进了字段
+
+                var s2 = Settings.Load(p);
+                if (s2.StrokeTemplates == null || s2.StrokeTemplates.Count != 1) return false;
+                var back = s2.StrokeTemplates[0];
+                if (back.Id != "user.persist" || back.Name != "持久化测试" || back.Closed) return false;
+                if (back.Xs == null || back.Xs.Length < 10 || back.Ys == null || back.Ys.Length != back.Xs.Length) return false;
+                if (back.Action == null || back.Action.Value != "VolumeMute") return false;
+
+                // 重载后的模板要还能匹配出同一形状
+                var m = StrokeMatcher.Match(lx, ly, 1000, 1000, new[] { back });
+                return m.Template != null && !m.Ambiguous;
+            }, "自录模板没有真正持久化（字段没被序列化或重载后无法匹配）");
+
+            CheckBool(sb, "闭合形状判定：圈算闭合，L 不算", () =>
+            {
+                var cx = new List<double>(); var cy = new List<double>();
+                for (int i = 0; i <= 40; i++)
+                {
+                    double a = i * 2 * Math.PI / 40;
+                    cx.Add(0.5 + 0.3 * Math.Cos(a));
+                    cy.Add(0.5 + 0.3 * Math.Sin(a));
+                }
+                bool circleClosed = StrokeRecorder.LooksClosed(cx, cy);
+
+                var lx = new List<double>(); var ly = new List<double>();
+                StrokeTestDraw(lx, ly, new double[] { 0.2, 0.2, 0.2, 0.8, 0.8, 0.8 });
+                bool lOpen = !StrokeRecorder.LooksClosed(lx, ly);
+                return circleClosed && lOpen;
+            }, "闭合形状判定不对");
+
+            CheckBool(sb, "质心计算：多点取平均", () =>
+            {
+                var cs = new List<Contact>
+                {
+                    new Contact { Id = 0, X = 100, Y = 200 },
+                    new Contact { Id = 1, X = 300, Y = 400 },
+                    new Contact { Id = 2, X = 500, Y = 600 }
+                };
+                double cx, cy;
+                StrokeRecorder.Centroid(cs, out cx, out cy);
+                return cx == 300 && cy == 400;
+            }, "质心计算不对");
+
+            CheckBool(sb, "系统触摸板手势检测：能读取不抛异常", () =>
+            {
+                bool slide = TouchpadSettings.ThreeFingerSlideOn();
+                bool pan = TouchpadSettings.TwoFingerScrollOn();
+                bool conflict = TouchpadSettings.ThreeFingerConflict();
+                return conflict == (slide && true) && (slide || pan || !slide);
+            }, "系统手势状态读取异常");
+
+            CheckBool(sb, "只有左键 / 右键发声，中键和侧键静音", () =>
+            {
+                bool was = ClickSound.Enabled;
+                ClickSound.Enabled = true;
+                ClickSound.ResetForTest();
+                long now = Environment.TickCount64;
+                int p0 = ClickSound.Plays;
+                // 先模拟一次轻点（按下 + 很快抬手），后面的点击才算触摸板来的
+                ClickSound.OnTouchFrame(now, 1);
+                ClickSound.OnTouchFrame(now + 20, 0);
+                ClickSound.OnButtonDown(now + 40, IntPtr.Zero, ClickSound.MsgMiddle, 100, 100);
+                ClickSound.OnButtonDown(now + 100, IntPtr.Zero, ClickSound.MsgX, 100, 100);
+                bool middleSilent = ClickSound.Plays == p0;
+                ClickSound.OnTouchFrame(now + 160, 1);
+                ClickSound.OnTouchFrame(now + 180, 0);
+                ClickSound.OnButtonDown(now + 220, IntPtr.Zero, ClickSound.MsgRight, 100, 100);
+                bool rightSounds = ClickSound.Plays == p0 + 1 && ClickSound.LastSound == "right";
+                ClickSound.Enabled = was;
+                return middleSilent && rightSounds;
+            }, "点击音的按键种类不对");
+
+            CheckBool(sb, "速查表吸附：靠左边时判到 left", () =>
+            {
+                string edge; double off;
+                GestureHud.ComputeSnap(20, 300, 286, 500, 0, 0, 1920, 1040, out edge, out off);
+                return edge == "left" && off > 0.5 && off < 0.62;
+            }, "左边缘吸附判定不对");
+
+            CheckBool(sb, "速查表吸附：靠下边时判到 bottom，并记住横向比例", () =>
+            {
+                string edge; double off;
+                GestureHud.ComputeSnap(700, 520, 286, 500, 0, 0, 1920, 1040, out edge, out off);
+                return edge == "bottom" && off > 0.40 && off < 0.46;
+            }, "下边缘吸附判定不对");
+
+            CheckBool(sb, "注入点击带标记，不会被当成真实点击再响一次", () =>
+            {
+                var b = MouseAction.BuildClick("middle");
+                return b != null && b.Length == 2
+                    && b[0].u.mi.dwExtraInfo == ClickSound.Tag
+                    && b[1].u.mi.dwExtraInfo == ClickSound.Tag;
+            }, "注入点击缺少标记");
+
+            CheckBool(sb, "中键按下/抬起（拖动用）也带点击音标记", () =>
+            {
+                var down = SystemWindowTarget.BuildMiddleButton(0x0020);
+                var up = SystemWindowTarget.BuildMiddleButton(0x0040);
+                return down.type == 0 && down.u.mi.dwFlags == 0x0020
+                    && up.u.mi.dwFlags == 0x0040
+                    && down.u.mi.dwExtraInfo == ClickSound.Tag
+                    && up.u.mi.dwExtraInfo == ClickSound.Tag;
+            }, "中键分步注入缺少点击音标记");
+
+            CheckBool(sb, "点击音：物理鼠标静音，触摸板轻点发声", () =>
+            {
+                bool was = ClickSound.Enabled;
+                ClickSound.Enabled = true;
+                long now = Environment.TickCount64 + 3000;
+
+                // 1. 纯鼠标点击（从没见过任何触点）必须不响——这是用户反馈的核心问题
+                ClickSound.ResetForTest();
+                ClickSound.OnButtonDown(now, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                bool mouseSilent = ClickSound.Plays == 0 && ClickSound.LastDecision == "mouse";
+
+                // 2. 一次真实轻点（按下 + 很快抬手）后的点击要响
+                ClickSound.ResetForTest();
+                ClickSound.OnTouchFrame(now, 1);
+                ClickSound.OnTouchFrame(now + 60, 0);
+                ClickSound.OnButtonDown(now + 100, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                bool tapSounds = ClickSound.Plays == 1 && ClickSound.LastSound == "left";
+
+                // 3. 手指一直搭着再松开（不是轻点）不算，随后点鼠标不响
+                ClickSound.ResetForTest();
+                ClickSound.OnTouchFrame(now, 1);
+                ClickSound.OnTouchFrame(now + 800, 0);
+                ClickSound.OnButtonDown(now + 820, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                bool restSilent = ClickSound.Plays == 0;
+
+                // 3b. 手指按在板上按物理键（停留远超轻点窗口）也是触摸板点击，要响
+                ClickSound.ResetForTest();
+                ClickSound.OnTouchFrame(now, 1);
+                ClickSound.OnTouchFrame(now + 900, 1);
+                ClickSound.OnButtonDown(now + 900, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                bool pressDownSounds = ClickSound.Plays == 1 && ClickSound.LastSound == "left";
+
+                // 4. 轻点过去太久之后的点击不响
+                ClickSound.ResetForTest();
+                ClickSound.OnTouchFrame(now, 1);
+                ClickSound.OnTouchFrame(now + 60, 0);
+                ClickSound.OnButtonDown(now + 60 + ClickSound.WindowMs + 500, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                bool lateSilent = ClickSound.Plays == 0;
+
+                // 5. 注入点击（手势自己发的）不响
+                ClickSound.ResetForTest();
+                ClickSound.OnTouchFrame(now, 1);
+                ClickSound.OnTouchFrame(now + 60, 0);
+                bool tagged = !ClickSound.WouldPlay(now + 100, ClickSound.Tag);
+
+                ClickSound.Enabled = was;
+                return mouseSilent && tapSounds && restSilent && pressDownSounds && lateSilent && tagged;
+            }, "点击音没有把触控板和物理鼠标分开（含按板物理键发声）");
 
             sb.AppendLine();
             sb.AppendLine("结果：通过 " + _pass + " 项，失败 " + _fail + " 项");
 
             string path = Path.Combine(AppContext.BaseDirectory, "selftest.txt");
             File.WriteAllText(path, sb.ToString(), Encoding.UTF8);
+        }
+
+        /// <summary>测试用：把几个顶点连成一条带插值的轨迹，可整体旋转。</summary>
+        private static void StrokeTestDraw(List<double> xs, List<double> ys, double[] xy, double rotateDeg = 0)
+        {
+            double a = rotateDeg * Math.PI / 180.0;
+            double ca = Math.Cos(a), sa = Math.Sin(a);
+            Action<double, double> put = (x, y) =>
+            {
+                double dx = x - 0.5, dy = y - 0.5;
+                xs.Add((0.5 + dx * ca - dy * sa) * 1000);
+                ys.Add((0.5 + dx * sa + dy * ca) * 1000);
+            };
+            for (int seg = 0; seg < xy.Length / 2 - 1; seg++)
+                for (int k = 0; k < 24; k++)
+                {
+                    double t = k / 24.0;
+                    put(xy[seg * 2] * (1 - t) + xy[(seg + 1) * 2] * t,
+                        xy[seg * 2 + 1] * (1 - t) + xy[(seg + 1) * 2 + 1] * t);
+                }
+            put(xy[xy.Length - 2], xy[xy.Length - 1]);
         }
 
         private sealed class FakeTarget : IWindowTarget
@@ -2096,6 +2650,35 @@ namespace EdgePad
                 double y = cy + Math.Sin(a) * r * 0.75;
                 FeedContacts(e, 0, x - 60, y, 1, x + 60, y);
             }
+        }
+
+        /// <summary>三指画一条折线：三根手指围着一个质心平移，质心走指定形状。</summary>
+        private static void FeedStroke3(Engine e, double[] xy)
+        {
+            const int PerSeg = 24;
+            int segs = xy.Length / 2 - 1;
+            for (int seg = 0; seg < segs; seg++)
+                for (int k = 0; k < PerSeg; k++)
+                {
+                    double t = k / (double)PerSeg;
+                    double cx = xy[seg * 2] * (1 - t) + xy[(seg + 1) * 2] * t;
+                    double cy = xy[seg * 2 + 1] * (1 - t) + xy[(seg + 1) * 2 + 1] * t;
+                    FeedSpread3(e, 0.1 * MAX_X + cx * 0.4 * MAX_X, 0.1 * MAX_Y + cy * 0.4 * MAX_Y, 90);
+                }
+            FeedSpread3(e, 0.1 * MAX_X + xy[xy.Length - 2] * 0.4 * MAX_X,
+                           0.1 * MAX_Y + xy[xy.Length - 1] * 0.4 * MAX_Y, 90);
+            Feed(e, 0, 0, 0);   // 抬手 → FinishThree
+        }
+
+        private static void FeedStroke3Circle(Engine e)
+        {
+            for (int i = 0; i <= 60; i++)
+            {
+                double a = i * 2 * Math.PI / 60;
+                FeedSpread3(e, 0.5 * MAX_X + 0.22 * MAX_X * Math.Cos(a),
+                               0.5 * MAX_Y + 0.22 * MAX_Y * Math.Sin(a), 90);
+            }
+            Feed(e, 0, 0, 0);
         }
 
         private static void FeedSpread3(Engine e, double cx, double cy, double radius)

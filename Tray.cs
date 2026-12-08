@@ -15,6 +15,8 @@ namespace EdgePad
         private readonly WF.ToolStripMenuItem _mini;
         private readonly WF.ToolStripMenuItem _update;
         private readonly WF.ToolStripMenuItem _autoUpdate;
+        private readonly WF.ToolStripMenuItem _hud;
+        private readonly WF.ToolStripMenuItem _sound;
         private readonly Icon _normalIcon;
         private Icon _numpadIcon;
 
@@ -24,10 +26,12 @@ namespace EdgePad
         public event Action AutoUpdateToggled;
         public event Action VideoModeClicked;
         public event Action NumpadModeClicked;
+        public event Action HudClicked;
+        public event Action SoundClicked;
         public event Action EnabledToggled;
         public event Action ExitClicked;
 
-        public Tray(bool enabled, bool miniShown, bool autoUpdate)
+        public Tray(bool enabled, bool miniShown, bool autoUpdate, bool hudShown = false, bool soundOn = true)
         {
             _enabled = new WF.ToolStripMenuItem("启用边缘手势", null, (s, e) => { var h = EnabledToggled; if (h != null) h(); })
             {
@@ -37,6 +41,16 @@ namespace EdgePad
             _mini = new WF.ToolStripMenuItem("悬浮窗", null, (s, e) => { var h = MiniClicked; if (h != null) h(); })
             {
                 Checked = miniShown,
+                CheckOnClick = false
+            };
+            _hud = new WF.ToolStripMenuItem("手势速查表", null, (s, e) => { var h = HudClicked; if (h != null) h(); })
+            {
+                Checked = hudShown,
+                CheckOnClick = false
+            };
+            _sound = new WF.ToolStripMenuItem("声音反馈", null, (s, e) => { var h = SoundClicked; if (h != null) h(); })
+            {
+                Checked = soundOn,
                 CheckOnClick = false
             };
             _video = new WF.ToolStripMenuItem("视频模式", null, (s, e) => { var h = VideoModeClicked; if (h != null) h(); })
@@ -59,12 +73,14 @@ namespace EdgePad
             var menu = new WF.ContextMenuStrip();
             menu.Items.Add(new WF.ToolStripMenuItem("打开主界面", null, (s, e) => { var h = OpenClicked; if (h != null) h(); }));
             menu.Items.Add(_mini);
+            menu.Items.Add(_hud);
             menu.Items.Add(_update);
             menu.Items.Add(_autoUpdate);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(_enabled);
             menu.Items.Add(_video);
             menu.Items.Add(_numpad);
+            menu.Items.Add(_sound);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(new WF.ToolStripMenuItem("退出 EdgePad", null, (s, e) => { var h = ExitClicked; if (h != null) h(); }));
 
@@ -95,6 +111,16 @@ namespace EdgePad
             _enabled.Checked = enabled;
             _mini.Checked = miniShown;
             _autoUpdate.Checked = autoUpdate;
+        }
+
+        public void SetHudShown(bool shown)
+        {
+            try { _hud.Checked = shown; } catch { }
+        }
+
+        public void SetSoundOn(bool on)
+        {
+            try { _sound.Checked = on; } catch { }
         }
 
         /// <summary>发现新版本后把菜单入口改成“更新到 vX”，没发现时恢复“检查更新…”。</summary>

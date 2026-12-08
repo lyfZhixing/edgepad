@@ -63,6 +63,17 @@ namespace EdgePad
 
             SourceInitialized += (s, e) => ApplyDarkTitleBar(this);
 
+            HotkeyCapture.Captured += OnCaptured;
+            HotkeyCapture.Cancelled += OnCaptureCancelled;
+            HotkeyCapture.Modifiers += OnCaptureModifiers;
+            Closed += (s, e) =>
+            {
+                HotkeyCapture.Captured -= OnCaptured;
+                HotkeyCapture.Cancelled -= OnCaptureCancelled;
+                HotkeyCapture.Modifiers -= OnCaptureModifiers;
+                HotkeyCapture.Stop();
+            };
+
             BuildUi(def);
             SelectCurrent(current);
         }
@@ -81,9 +92,12 @@ namespace EdgePad
             catch { }
         }
 
-        /// <summary>设置或启用三指手势动作时的冲突确认弹窗，确保用户已关闭系统三指手势。</summary>
+        /// <summary>设置或启用三指手势动作时的冲突确认弹窗，确保用户已关闭系统三指手势。
+        /// 系统三指手势已经关掉时直接放行，不打扰。</summary>
         public static bool ConfirmThreeFingerConflict(Window owner, string gestureName, string actionDisplay)
         {
+            if (!TouchpadSettings.ThreeFingerConflict()) return true;   // 系统手势已关，无需确认
+
             string gName = string.IsNullOrEmpty(gestureName) ? "三指手势" : gestureName;
             var dlg = new Window
             {
@@ -245,7 +259,8 @@ namespace EdgePad
                 root.Children.Add(header);
             }
 
-            if (_isThreeFinger)
+            // 冲突提醒卡片：只在系统三指手势确实开着时显示
+            if (_isThreeFinger && TouchpadSettings.ThreeFingerConflict())
             {
                 var warnCard = new Border
                 {
@@ -340,8 +355,8 @@ namespace EdgePad
             _hint.Text = _bindingKey == "PAD.drag3"
                 ? "推荐选择「拖动窗口」「模拟左键拖拽」或「模拟中键拖拽」；也可选择任意快捷键或命令。"
                 : _isThreeFinger
-                    ? "推荐选择「最大化⇄最小化」「最大化（当前窗口）」「显示桌面」或任意快捷键。"
-                    : "选择预设动作，或选“自定义快捷键”后点“录制按键”；选“运行命令”时填写 cmd 命令。";
+                    ? "三指轨迹：选预设动作；或直接点「录制按键」录任意组合键（如 Ctrl+C、Ctrl+Shift+T）。"
+                    : "选预设动作；或直接点「录制按键」录任意组合键（如 Ctrl+C、Ctrl+Shift+T）；选「运行命令」时填写 cmd 命令。";
             _hint.Foreground = new SolidColorBrush(Color.FromRgb(0x72, 0x77, 0x8F));
             _hint.FontSize = 11.5;
             _hint.TextWrapping = TextWrapping.Wrap;
@@ -422,7 +437,9 @@ namespace EdgePad
             string tag = SelectedTag();
             bool editable = tag == IdCustom || tag == IdCommand;
             _text.IsEnabled = editable;
-            _record.IsEnabled = tag == IdCustom;
+            // 录制按钮始终可用。以前只有选了「自定义快捷键…」才能点，用户看到灰按钮
+            // 就以为「这个软件录不了快捷键」——点下去自动切到自定义模式就行。
+            _record.IsEnabled = !_recording;
         }
 
         private string SelectedTag()
@@ -431,28 +448,86 @@ namespace EdgePad
             return string.IsNullOrEmpty(tag) ? IdNone : tag;
         }
 
-        private void StartRecording()
+        /// <summary>按 tag 选中下拉项（SearchCombo 用 SetSelection，不触发中间态）。</summary>
+        private bool SelectTag(string tag)
         {
-            _recording = true;
-            _hint.Text = "正在录制……按下组合键（按 Esc 取消）";
-            _hint.Foreground = new SolidColorBrush(Color.FromRgb(0xA7, 0x92, 0xFF));
-            Focus();
-            Keyboard.Focus(this);
+            _combo.SetSelection(tag);
+            return true;
         }
 
+        private void StartRecording()
+        {
+            // 当前选的是预设动作：先切到「自定义快捷键」，否则录出来的组合键无处安放
+            string tag = SelectedTag();
+            if (tag != IdCustom && tag != IdCommand)
+            {
+                SelectTag(IdCustom);
+                _text.IsEnabled = true;
+                _text.Text = "";
+            }
+
+            _recording = true;
+            _record.IsEnabled = false;
+            _record.Content = "录制中…";
+            _hint.Foreground = new SolidColorBrush(Color.FromRgb(0xA7, 0x92, 0xFF));
+            _hint.Text = "正在录制……按住修饰键再按主键，例如 Ctrl+C（Esc 取消）";
+
+            // 用系统级键盘钩子录：跟焦点无关，也不怕控件的命令把组合键吃掉
+            if (!HotkeyCapture.Start())
+            {
+                _hint.Text = "键盘钩子没装上，改用窗口内录制：请保持本窗口焦点后按键";
+                _hint.Foreground = new SolidColorBrush(Color.FromRgb(0xF0, 0x95, 0x95));
+                Focus();
+                Keyboard.Focus(this);
+            }
+        }
+
+        private void EndRecording(string text, bool ok)
+        {
+            _recording = false;
+            _record.IsEnabled = true;
+            _record.Content = "录制按键";
+            HotkeyCapture.Stop();
+            _hint.Text = text;
+            _hint.Foreground = new SolidColorBrush(ok
+                ? Color.FromRgb(0x34, 0xD3, 0x99)
+                : Color.FromRgb(0x72, 0x77, 0x8F));
+        }
+
+        // 钩子回调在钩子线程上，必须切回界面线程再碰控件
+        private void OnCaptured(string chord)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                _text.Text = chord;
+                EndRecording("已录制：" + chord, true);
+            }));
+        }
+
+        private void OnCaptureCancelled()
+        {
+            Dispatcher.BeginInvoke(new Action(() => EndRecording("已取消录制", false)));
+        }
+
+        private void OnCaptureModifiers(string mods)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_recording) return;
+                _hint.Text = string.IsNullOrEmpty(mods)
+                    ? "正在录制……按住修饰键再按主键，例如 Ctrl+C（Esc 取消）"
+                    : "正在录制……已按下 " + mods + "，再按主键";
+            }));
+        }
+
+        /// <summary>兜底路径：钩子装不上时才走 WPF 的按键事件。</summary>
         private void OnKeyDownCapture(object sender, KeyEventArgs e)
         {
-            if (!_recording) return;
+            if (!_recording || HotkeyCapture.Active) return;
             e.Handled = true;
 
             Key key = e.Key == Key.System ? e.SystemKey : e.Key;
-            if (key == Key.Escape)
-            {
-                _recording = false;
-                _hint.Text = "已取消录制";
-                _hint.Foreground = new SolidColorBrush(Color.FromRgb(0x72, 0x77, 0x8F));
-                return;
-            }
+            if (key == Key.Escape) { EndRecording("已取消录制", false); return; }
             if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftShift || key == Key.RightShift ||
                 key == Key.LeftAlt || key == Key.RightAlt || key == Key.LWin || key == Key.RWin)
                 return;
@@ -469,9 +544,7 @@ namespace EdgePad
             parts.Add(name);
 
             _text.Text = string.Join("+", parts);
-            _recording = false;
-            _hint.Text = "已录制：" + _text.Text;
-            _hint.Foreground = new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99));
+            EndRecording("已录制：" + _text.Text, true);
         }
 
         private void Confirm()
@@ -504,7 +577,7 @@ namespace EdgePad
             if (_isThreeFinger && candidate.Kind != "none")
             {
                 var def = _bindingKey != null ? BindingDefs.Find(_bindingKey) : null;
-                string gName = def != null ? def.DirName : "三指手势";
+                string gName = def != null ? def.DirName : "三指轨迹";
                 if (!ConfirmThreeFingerConflict(this, gName, candidate.Display))
                     return;
             }

@@ -154,6 +154,29 @@
               <CheckBox x:Name="ChkShakeCursor" Content="晃动放大光标" IsChecked="True" FontWeight="Medium" Foreground="{StaticResource Text}"/>
               <TextBlock Text="快晃鼠标自动定位" Foreground="{StaticResource Dim}" FontSize="10.5" Margin="22,3,0,0"/>
             </StackPanel>
+            <StackPanel Margin="2,8,6,0">
+              <CheckBox x:Name="ChkHud" Content="手势速查表" IsChecked="True" FontWeight="Medium" Foreground="{StaticResource Text}"/>
+              <TextBlock Text="常驻屏幕边提示" Foreground="{StaticResource Dim}" FontSize="10.5" Margin="22,3,0,0"/>
+            </StackPanel>
+            <StackPanel Margin="4,8,6,0">
+              <CheckBox x:Name="ChkSound" Content="声音反馈" IsChecked="True" FontWeight="Medium" Foreground="{StaticResource Text}"/>
+              <TextBlock Text="手势执行时轻响一声" Foreground="{StaticResource Dim}" FontSize="10.5" Margin="22,3,0,0"/>
+              <StackPanel Orientation="Horizontal" Margin="22,3,0,0">
+                <TextBlock Text="音量" Foreground="{StaticResource Dim}" FontSize="10.5" VerticalAlignment="Center"/>
+                <Slider x:Name="SldVolume" Width="86" Minimum="0" Maximum="100" IsMoveToPointEnabled="True"
+                        VerticalAlignment="Center" Margin="6,0,0,0"/>
+                <TextBlock x:Name="TxtVolume" Text="60" Foreground="{StaticResource Dim}" FontSize="10.5"
+                           VerticalAlignment="Center" Margin="6,0,0,0" MinWidth="20"/>
+              </StackPanel>
+            </StackPanel>
+            <StackPanel Margin="4,8,6,0">
+              <CheckBox x:Name="ChkClick" Content="点击音效" IsChecked="True" FontWeight="Medium" Foreground="{StaticResource Text}"/>
+              <TextBlock Text="单击/双击/右键分音" Foreground="{StaticResource Dim}" FontSize="10.5" Margin="22,3,0,0"/>
+            </StackPanel>
+            <StackPanel Margin="4,8,2,0">
+              <CheckBox x:Name="ChkSoundTest" Content="试听" FontWeight="Medium" Foreground="{StaticResource Text}"/>
+              <TextBlock Text="点一下听当前音效" Foreground="{StaticResource Dim}" FontSize="10.5" Margin="22,3,0,0"/>
+            </StackPanel>
           </UniformGrid>
         </Border>
       </Grid>

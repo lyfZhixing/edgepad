@@ -218,8 +218,9 @@ EdgePad.exe --clicktest     # 武装 3s，自己合成两次点击，输出被�
 
 ### 3.1 双击（每个边缘各一个）
 
-四条边缘都能识别**双击**。左 / 顶 / 底边缘默认是 **静音**；**右边缘默认留空（未设置）**——
-**右边缘双击默认留空（未设置）**——右边缘上下滑已经是滚动了，再叠一个双击动作容易误触，需要时点「更改」自己指定。
+四条边缘都能识别**双击**。左 / 顶 / 底边缘默认是 **静音**；右边缘双击**新装默认是鼠标中键**（触控板上最缺的就是中键），
+**老配置升级后保持原样（留空仍是留空）**——右边缘上下滑已经是滚动了，再叠一个双击动作容易误触，
+作者原版刻意留空，所以迁移逻辑不悄悄给老用户塞新默认；需要时点「更改」自己指定。
 
 判定参数：
 
@@ -604,6 +605,12 @@ Windows 自己的 AAP（意外激活防护）同样依赖设备上报的**触点
 | `Engine.cs` | 手势状态机：起手锁定、方向判定、阈值/锁存、光标冻结、按键注入 |
 | `Model.cs` | 设置模型、预设动作表、JSON 持久化 |
 | `ActionDialog.cs` | 动作编辑对话框（预设 / 录制组合键 / 命令） |
+| `StrokeMatcher.cs` / `StrokeRecorder.cs` | 手势模板匹配（等弧长重采样 + 转角三项加权）与自录画板；自录模板走 JSON 属性序列化持久化 |
+| `ClickSound.cs` / `SoundFx.cs` | 触摸板点击音（签名 / 轻点 / 在板三重判据区分触摸板与物理鼠标）与音效合成 |
+| `KeyNames.cs` | 统一键名表：录制、发送、显示共用（Oem 键与别名兼容） |
+| `HotkeyCapture.cs` | 「录制按键」的 WH_KEYBOARD_LL 钩子；Stop 即卸载，不常驻 |
+| `TouchpadSettings.cs` | 读 PrecisionTouchPad 注册表，冲突提醒按系统手势实际状态显示 |
+| `MouseAction.cs` | 中键 / 右键 / 侧键 / 横向滚动注入（XBUTTON 数据齐全） |
 | `WindowDrag.cs` | `IWindowTarget` 抽象 + 系统实现（找窗口/移动窗口），便于自检注入假目标 |
 | `Audio.cs` | CoreAudio：读默认端点的静音与音量 |
 | `SelfTest.cs` | `--selftest`：用合成触点验证状态机，结果写 `selftest.txt` |
@@ -747,6 +754,8 @@ Windows 自己的 AAP（意外激活防护）同样依赖设备上报的**触点
 ### 6.7 配置迁移（EdgePad.exe --migratetest）
 
 关键名改过几轮：边缘双击从 X.tap 改成 X.tap2（v4），画图模式删掉（v3），右边缘双击从静音改成未设置（v1）。
+v7 新增一条原则：**新默认值只对新装用户生效**（右边缘双击=中键只在 `CreateDefault` 里给），
+老配置升级不改变已有行为——作者文档写过留空是刻意的防误触设计，悄悄塞新默认是惊吓。
 迁移用 Schema 版本号做，只跑一次，只改“用户没动过”的那一项：
 
 ```
@@ -764,10 +773,10 @@ Windows 自己的 AAP（意外激活防护）同样依赖设备上报的**触点
 [PASS] 默认 右上角三击=全屏截图
 [PASS] 默认 左下角双击=未设置
 [PASS] 默认 右下角三击=未设置
-[PASS] 默认 右边缘双击=未设置
-[PASS] 滑动 8 项 / 点击 12 项 / 全板 3 项
+[PASS] 老配置的右边缘双击保持留空（中键默认只对新装用户生效）
+[PASS] 滑动 8 项 / 点击 12 项 / 全板 16 项
 [PASS] 四个角落共 8 个动作
-结果：通过 17 项，失败 0 项
+结果：通过 32 项，失败 0 项
 ```
 
 ### 6.8 “加了双指轨迹后正常操作卡顿”（2026-11-24 排查）
@@ -1145,7 +1154,7 @@ BeginScrub=True
 
 导出的是「手势方案」，不是整份配置：
 
-- 包含：所有 `Bindings`（动作、参数、单独开关）和影响手势的参数——总开关、冻结光标、吸附、手掌区、打字暂停、屏蔽边缘点击、晃动放大、四条边带宽、手掌区位置、阈值、音量 / 亮度 / 滚动步长、拖拽增益；
+- 包含：所有 `Bindings`（动作、参数、单独开关）、用户自录的轨迹模板 `StrokeTemplates`，以及影响手势的参数——总开关、冻结光标、吸附、手掌区、打字暂停、屏蔽边缘点击、晃动放大、四条边带宽、手掌区位置、阈值、音量 / 亮度 / 滚动步长、拖拽增益；
 - 不包含：托盘、开机自启、自动更新、WebDAV 账号、当前标签页、`Schema` 这些机器相关或运行时状态。
 
 文件是带信封的 JSON：
@@ -1157,6 +1166,11 @@ BeginScrub=True
   "Version": 1,
   "SavedAt": "2026-12-05T01:02:03.0000000Z",
   "Bindings": { "L.up": { "Kind": "keys", "Value": "VolumeUp", "Display": "音量 +", "Enabled": true } },
+  "StrokeTemplates": [
+    { "Id": "t1", "Name": "我的 L", "Closed": false, "Enabled": true,
+      "Xs": [0.2, 0.4, 0.6, 0.8], "Ys": [0.2, 0.3, 0.3, 0.2],
+      "Action": { "Kind": "keys", "Value": "Alt+Left", "Display": "后退", "Enabled": true } }
+  ],
   "BandL": 0.1,
   "Threshold": 90
 }
@@ -1165,7 +1179,8 @@ BeginScrub=True
 ### 13.2 导入与校验
 
 - `Version` 必须是 1；`App == EdgePad` 且 `Kind == gesture-profile`；
-- 未知的绑定键直接忽略；未知的动作类型（不是 keys / open / brightness / scroll / windowdrag / mousedrag / windowcycle / windowmax / syslock / videomode）降级成「未设置」；
+- 未知的绑定键直接忽略；未知的动作类型（不是 keys / open / brightness / scroll / windowdrag / mousedrag / middledrag / middleclick / mouse / windowcycle / windowmax / syslock / videomode / numpad）降级成「未设置」；
+- 自录模板逐条校验：坐标必须是有限数值、`Xs`/`Ys` 等长且至少 2 个点，不合格的整条丢弃；模板里的动作走同一套动作白名单；
 - 缺的绑定键用默认方案补齐，数值越界会夹到合理范围（边带 0.02–0.45、阈值 20–300 等）；
 - 导入会覆盖当前映射，界面会弹确认；因为 `open` 动作会执行命令，提示只导入信任的文件。
 
@@ -1183,7 +1198,7 @@ BeginScrub=True
 
 - 认证只支持 Basic（用户名 + 应用密码）；`GET` 下载、`PUT` 上传、`HEAD` 测试连接（不支持 HEAD 时回退 `PROPFIND`）；
 - 密码用 Windows DPAPI（CurrentUser）加密后写进 `settings.json`，换 Windows 账户解不开，需要重填；
-- **合并**（`GestureProfile.Merge`）：逐动作比较本地 / 云端 / 默认值——一边还是默认、另一边改过，就采用改过的一边（采用云端计入 adopted）；两边都改且不一样时保留本地，计入 kept。阈值等参数同样“本地改过优先，否则跟云端”；
+- **合并**（`GestureProfile.Merge`）：逐动作比较本地 / 云端 / 默认值——一边还是默认、另一边改过，就采用改过的一边（采用云端计入 adopted）；两边都改且不一样时保留本地，计入 kept。阈值等参数同样“本地改过优先，否则跟云端”；自录模板按 `Id` 合并，同 `Id` 本地优先，云端独有的补进来；
 - 「同步」= MKCOL → GET → 文件不存在就上传本地；存在就合并、应用到本地并上传合并结果；内容一致提示已是最新；
 - 「上传本地 / 下载远端」是覆盖（下载前确认）。
 

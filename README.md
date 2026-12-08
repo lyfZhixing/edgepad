@@ -21,11 +21,13 @@ EdgePad 把触控板的四个边缘、四个角落做成独立的触发区，手
 | 右边缘 | 上滑 / 下滑 | 向上滚动 / 向下滚动 |
 | 顶边缘 | 左滑 / 右滑 | 亮度 − / 亮度 +（DDC/CI + WMI） |
 | 底边缘 | 左滑 / 右滑 | 后退 / 前进（Alt+← / Alt+→） |
-| 边缘 | 双击 | 左：静音｜顶：框选截图（Win+Shift+S）｜底：播放/暂停｜右：未设置 |
+| 边缘 | 双击 | 左：静音｜顶：框选截图（Win+Shift+S）｜底：播放/暂停｜右：鼠标中键（仅新装默认，老配置保持留空） |
 | 四角 | 双击 / 三击 | 左上双击：Esc｜右上双击/三击：窗口截图 / 全屏截图｜左下双击/三击：下一首 / 上一首 |
 | 全板 | 三指拖动 / 向内捏合 / 向外捏合 | 未设置（绑定前提示关闭系统三指手势，支持拖动窗口 / 模拟左键拖拽 / 快捷键） |
+| 全板 | 三指画 L / 画 X / 画圈 / 画 Z / 画 S | 未设置（与三指手势共存：绑了轨迹动作时三指移动优先按轨迹识别） |
 | 全板 | 五指停稳后拖动 / 捏合 | 拖动窗口（指针跟随、松手吸附）/ 最大化⇄最小化 / 最大化 |
-| 全板 | 双指画 L / 画 X / 画圈 | 锁屏 / 关闭当前窗口（默认停用）/ 未设置 |
+| 全板 | 双指画 L / 画 X / 画圈 / 画 Z / 画 S | 锁屏 / 关闭当前窗口（默认停用）/ 未设置 |
+| 全板 | 自录手势 | 在「全板手势」页录任意形状，双指 / 三指各自绑定动作 |
 
 每个动作都能改成任意快捷键、启动命令或内置动作（音量、屏幕亮度、截图、媒体键、窗口操作、模拟左键拖拽、滚动、锁屏），
 每个动作还有独立开关，可以单独停用。
@@ -123,6 +125,13 @@ dotnet publish -c Release -r win-x64 --self-contained true \
 | `RadialMenuMode.cs` / `RadialConfig.cs` / `RadialOverlay.xaml*` / `RadialSectorDialog.cs` | 双指离合多层圆盘菜单：按应用分发、槽位继承、透明穿透 HUD 与扇区可视化编辑 |
 | `ForegroundApp.cs` | 前台窗口识别公共服务（含 WPS 整合模式文档类型区分与窗口置顶/直接最大化） |
 | `SearchCombo.cs` | 动作绑定的可搜索下拉框（中文 / 英文 / 拼音模糊匹配） |
+| `StrokeMatcher.cs` / `StrokeRecorder.cs` | 手势模板匹配（等弧长重采样 + 转角三项加权）与 GestureSign 式自录画板（实时预览、相似提醒、重画） |
+| `ClickSound.cs` / `SoundFx.cs` | 触摸板点击「哒」声（三重判据区分触摸板 / 物理鼠标，注入点击带标记不二次发声）与音效渲染 |
+| `GestureHud.cs` | 屏幕边缘常驻手势速查表 HUD（吸附、位置记忆、动作名同步） |
+| `HotkeyCapture.cs` | 「录制按键」全局键盘钩子（WH_KEYBOARD_LL，Stop 即卸载，不常驻） |
+| `KeyNames.cs` | 统一键名表：录制、发送、显示共用一份（Oem 键 / 别名兼容） |
+| `TouchpadSettings.cs` | 读系统 PrecisionTouchPad 注册表，按实际状态决定是否显示「关闭系统手势」提醒 |
+| `MouseAction.cs` | 中键 / 右键 / 侧键 / 横向滚动的合成注入（XBUTTON 数据齐全） |
 | `GestureProfile.cs` | 手势方案的导入导出模型：字段校验、未知动作降级、数值夹取 |
 | `ProfileDialog.cs` | 「方案」对话框：本地文件导入导出 + WebDAV 上传 / 下载 / 同步 |
 | `WebDav.cs` | 极简 WebDAV 客户端（GET / PUT / HEAD，Basic 认证） |
@@ -134,9 +143,9 @@ dotnet publish -c Release -r win-x64 --self-contained true \
 ## 自检
 
 ```bash
-EdgePad.exe --selftest        # 手势状态机、视频模式、小键盘与圆盘菜单 111 项
+EdgePad.exe --selftest        # 手势状态机、视频模式、小键盘、圆盘菜单、三指轨迹与自录手势 156 项
 EdgePad.exe --patterntest     # 双指轨迹识别 11 项
-EdgePad.exe --migratetest     # 配置迁移 26 项
+EdgePad.exe --migratetest     # 配置迁移 32 项
 EdgePad.exe --brightnesstest  # 屏幕亮度读写自检
 EdgePad.exe --batterytest     # 无线触摸板电量检测
 EdgePad.exe --perftest        # 单帧处理耗时实测
@@ -145,6 +154,9 @@ EdgePad.exe --updatecheck     # 查 GitHub 最新 Release（结果写 updatetest
 EdgePad.exe --videotest       # 视频模式自检：读当前媒体会话并试一次快进 / 暂停
 EdgePad.exe --profiletest     # 配置方案自检：导入导出、字段校验、DPAPI
 EdgePad.exe --webdavtest URL  # WebDAV 自检：URL 是根目录，会在其下建 EdgePad/profile.json
+EdgePad.exe --hudtest         # 手势速查表 HUD 自检（显示 / 关闭联动）
+EdgePad.exe --soundtest       # 音效渲染自检（点击音 / 执行音，结果写 soundtest.txt）
+EdgePad.exe --rectest         # 自录手势录制画板 UI 自检（截图用）
 ```
 
 ## License
