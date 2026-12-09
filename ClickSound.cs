@@ -28,8 +28,12 @@ namespace EdgePad
     /// </summary>
     public static class ClickSound
     {
-        /// <summary>轻点抬手后多久内的点击仍算「触摸板点的」。比原来的 400ms 收紧，避免刚摸过板子就点鼠标也响。</summary>
-        public const long WindowMs = 200;
+        /// <summary>轻点抬手后多久内的点击仍算「触摸板点的」。
+        /// Windows PTP 开启「轻点两下并拖动」时合成 WM_LBUTTONDOWN 可能延迟 200~300ms，留 360ms 窗口避免时响时不响。</summary>
+        public const long WindowMs = 360;
+
+        /// <summary>手指静止停在触控板上时不一定会持续上报 HID 帧，随后按压物理键仍应发声。</summary>
+        private const long ActiveHoldWindowMs = 1500;
 
         /// <summary>一次触点持续超过这个时间就是「手指搭着」，不算轻点（不会产生点击）。
         /// 700ms 与 Windows PTP 自己的 tap 判定窗口对齐：慢速轻点也算。</summary>
@@ -141,7 +145,7 @@ namespace EdgePad
             //    不限停留时长——上一版限 350ms 把这类点击全误杀了（用户反馈"点击没声了"）。
             //    手指搭板 + 用鼠标点的误响场景很罕见，两害相权取其轻。
             if (Volatile.Read(ref _touchActive) != 0
-                && now - Volatile.Read(ref _lastTouch) <= WindowMs) return true;
+                && now - Volatile.Read(ref _lastTouch) <= ActiveHoldWindowMs) return true;
 
             // 注意：这里没有「从没见过触点就一律发声」的兜底。
             // 那个兜底正是「鼠标点击也响」的元凶——功能宁可不响，也不能乱响。

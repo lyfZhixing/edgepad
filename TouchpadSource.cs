@@ -471,9 +471,20 @@ namespace EdgePad
         }
 
         /// <summary>
+        /// 判定一条 RIM_TYPEKEYBOARD 报文是否来自物理硬件键盘。
+        /// SendInput / keybd_event 注入的合成按键其 hDevice 恒为 IntPtr.Zero，
+        /// 必须排除，否则左边缘调音量（VolumeUp/VolumeDown）等按键类手势会触发自身的 TypingGuard，
+        /// 立刻 Reset() 解除光标冻结并暂停手势 400ms。
+        /// </summary>
+        internal static bool IsPhysicalKeyboardInput(IntPtr hDevice)
+        {
+            return hDevice != IntPtr.Zero;
+        }
+
+        /// <summary>
         /// 读取一条 WM_INPUT 消息中携带的全部 HID 报告（支持 RAWHID.dwCount &gt; 1 批处理及 Hybrid 分帧拼包）。
         /// 每拼出一条完整触控板帧就回调 onFrame；返回本次产出的完整帧数。
-        /// 若该 WM_INPUT 来自键盘（RIM_TYPEKEYBOARD），isKeyboard 为 true。
+        /// 若该 WM_INPUT 来自物理键盘（RIM_TYPEKEYBOARD 且 hDevice != 0），isKeyboard 为 true。
         /// </summary>
         public int ReadReports(IntPtr lParam, Action<List<Contact>, int, int, int> onFrame, out bool isKeyboard)
         {
@@ -495,7 +506,11 @@ namespace EdgePad
 
             if (Native.GetRawInputData(lParam, 0x10000003, buf, ref size, hdrSz) != size) return 0;
             var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
-            if (hdr.dwType == 1) { isKeyboard = true; return 0; }    // RIM_TYPEKEYBOARD
+            if (hdr.dwType == 1)
+            {
+                if (IsPhysicalKeyboardInput(hdr.hDevice)) isKeyboard = true;
+                return 0;
+            }    // RIM_TYPEKEYBOARD（仅物理键盘触发打字防误触，忽略 SendInput 合成按键）
             if (hdr.dwType != 2) return 0;                           // RIM_TYPEHID
 
             var hid = (Native.RAWHID)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + hdrSz), typeof(Native.RAWHID));

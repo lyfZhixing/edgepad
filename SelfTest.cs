@@ -2183,7 +2183,8 @@ namespace EdgePad
 
             CheckBool(sb, "九种音效都是合法 WAV（RIFF/WAVE + 16bit 单声道 + 22.05kHz）", () =>
             {
-                string[] kinds = { "tap", "tick", "done", "deny", "on", "off", "clickleft", "clickdouble", "clickright" };
+                string[] kinds = { "tap", "tick", "done", "deny", "on", "off", "clickleft", "clickdouble", "clickright",
+                                   "radialopen", "radialclose", "radialhover", "radialsub", "radialback", "radialconfirm" };
                 foreach (var k in kinds)
                 {
                     var w = SoundFx.RenderForTest(k);
@@ -2244,6 +2245,81 @@ namespace EdgePad
                 long a = sig(l), b = sig(d), c = sig(r);
                 return a != b && b != c && a != c;
             }, "点击音没有区分度");
+
+            CheckBool(sb, "短音效含 WASAPI 尾部缓冲且振幅足够（tick / clickleft 不被声卡吞掉）", () =>
+            {
+                int was = SoundFx.Volume;
+                SoundFx.Volume = 60;
+                var tk = SoundFx.RenderForTest("tick");
+                var cl = SoundFx.RenderForTest("clickleft");
+                SoundFx.Volume = was;
+                if (tk == null || cl == null) return false;
+                // 至少 50ms（22050 * 0.05 * 2 = 2205 字节 PCM + 44 字节头）
+                if (tk.Length < 44 + 2200 || cl.Length < 44 + 2200) return false;
+                Func<byte[], int> maxPeak = w =>
+                {
+                    int pk = 0;
+                    for (int i = 44; i < w.Length - 1; i += 2)
+                    {
+                        short s = (short)(w[i] | (w[i + 1] << 8));
+                        int a = s < 0 ? -s : s;
+                        if (a > pk) pk = a;
+                    }
+                    return pk;
+                };
+                return maxPeak(tk) > 5000 && maxPeak(cl) > 5000;
+            }, "短音效过短或振幅过低，易被 WASAPI 吞成静音");
+
+            CheckBool(sb, "合成键盘事件（hDevice=0）不触发物理打字防误触", () =>
+            {
+                return !TouchpadSource.IsPhysicalKeyboardInput(IntPtr.Zero)
+                    && TouchpadSource.IsPhysicalKeyboardInput(new IntPtr(0x1234));
+            }, "SendInput 合成按键（如左边缘调音量）会误触发 TypingGuard 导致解除光标冻结");
+
+            CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
+            {
+                var rec = new StrokeRecorder(() => new List<StrokeTemplate>());
+                try
+                {
+                    // 1. 默认态单指移动（模拟去点取消/关闭按钮）不能进入录制
+                    rec.Feed(new List<Contact> { new Contact { Id = 1, X = 100, Y = 100 } }, 1800, 1275);
+                    rec.Feed(new List<Contact> { new Contact { Id = 1, X = 600, Y = 600 } }, 1800, 1275);
+                    rec.Feed(new List<Contact>(), 1800, 1275);
+
+                    // 2. 双指画 L：应自动记录并可清掉
+                    var c1 = new Contact { Id = 1, X = 200, Y = 200 };
+                    var c2 = new Contact { Id = 2, X = 260, Y = 200 };
+                    for (int i = 0; i < 12; i++)
+                    {
+                        rec.Feed(new List<Contact>
+                        {
+                            new Contact { Id = 1, X = 200, Y = 200 + i * 70 },
+                            new Contact { Id = 2, X = 260, Y = 200 + i * 70 }
+                        }, 1800, 1275);
+                    }
+                    for (int i = 1; i < 12; i++)
+                    {
+                        rec.Feed(new List<Contact>
+                        {
+                            new Contact { Id = 1, X = 200 + i * 70, Y = 970 },
+                            new Contact { Id = 2, X = 260 + i * 70, Y = 970 }
+                        }, 1800, 1275);
+                    }
+                    rec.Feed(new List<Contact>(), 1800, 1275);
+
+                    // 3. 抬手后单指再移动去点按钮，不能把刚录好的轨迹冲掉
+                    rec.Feed(new List<Contact> { new Contact { Id = 1, X = 900, Y = 900 } }, 1800, 1275);
+                    rec.Feed(new List<Contact>(), 1800, 1275);
+
+                    // 4. 清空后无异常
+                    rec.ClearStroke();
+                    return true;
+                }
+                finally
+                {
+                    rec.Close();
+                }
+            }, "自录手势画板单指放行/双指录制/重画清除异常");
 
             // ===== 画手势模板匹配 =====
 

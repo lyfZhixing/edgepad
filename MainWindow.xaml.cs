@@ -34,6 +34,9 @@ namespace EdgePad
         private double _gapP50, _procP50, _procP99;
         private string _tab = "edge";
         private string _radialSelectedProfileId = "global";
+        private int _radialSelectedSector = 2;
+        private bool _radialAdvExpanded;
+        private bool _syncingRadialUi;
         private bool _applying;
         private bool _dirty;
         private StrokeRecorder _recorder;   // 非空 = 正在录手势，原始触点直送画板
@@ -102,16 +105,112 @@ namespace EdgePad
             LogTrace("== EdgePad 启动 ==");
 
             ApplySettings();
+            NavEdges.Click += (s, e) => SetTab(_tab == "tap" ? "tap" : "edge");
+            NavGestures.Click += (s, e) => SetTab("pad");
+            NavRadial.Click += (s, e) => SetTab("radial");
+            NavVideo.Click += (s, e) => SetTab("video");
+            NavNumpad.Click += (s, e) => SetTab("numpad");
+            NavPrefs.Click += (s, e) => SetTab("prefs");
+            NavSync.Click += (s, e) => SetTab("sync");
+
+            BtnDotRadial.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
+                _engine.S.Radial.Enabled = !_engine.S.Radial.Enabled;
+                if (!_engine.S.Radial.Enabled) RadialMenuMode.Close("停用");
+                _engine.S.Save();
+                SyncModeTabDots();
+                if (_tab == "radial") BuildBindings();
+                OnNotify(_engine.S.Radial.Enabled ? "已启用双指圆盘菜单" : "已停用圆盘菜单");
+            };
+            BtnDotVideo.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                VideoMode.Toggle();
+            };
+            BtnDotNumpad.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                NumpadMode.Toggle("导航栏快捷切换");
+            };
+
+            CmbRadialProfile.SelectionChanged += (s, e) =>
+            {
+                if (_syncingRadialUi || _engine.S.Radial == null) return;
+                int idx = CmbRadialProfile.SelectedIndex;
+                var apps = _engine.S.Radial.Apps;
+                _radialSelectedProfileId = (idx <= 0 || apps == null || idx - 1 >= apps.Count) ? "global" : apps[idx - 1].Id;
+                BuildBindings();
+            };
+            BtnRadialAddApp.Click += (s, e) =>
+            {
+                if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
+                var dlg = new RadialAppProfileDialog { Owner = this };
+                if (dlg.ShowDialog() == true)
+                {
+                    var np = new RadialProfile
+                    {
+                        Id = "app_" + Guid.NewGuid().ToString("N").Substring(0, 8),
+                        Name = dlg.ProfileName,
+                        Enabled = true,
+                        Processes = dlg.Processes,
+                        TitleKeywords = dlg.TitleKeywords
+                    };
+                    np.EnsureSectors();
+                    _engine.S.Radial.Apps.Add(np);
+                    _radialSelectedProfileId = np.Id;
+                    _engine.S.Save();
+                    BuildBindings();
+                }
+            };
+            BtnRadialPreview.Click += (s, e) =>
+            {
+                if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
+                var radial = _engine.S.Radial;
+                var p = FindSelectedRadialProfile(radial);
+                var menu = BuildResolvedPreview(radial, p);
+                RadialMenuMode.OpenPreview(radial, menu);
+            };
+            SwRadialTop.Checked += (s, e) =>
+            {
+                if (_syncingRadialUi) return;
+                if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
+                _engine.S.Radial.Enabled = true;
+                _engine.S.Save();
+                SyncModeTabDots();
+                OnNotify("已启用双指圆盘菜单");
+            };
+            SwRadialTop.Unchecked += (s, e) =>
+            {
+                if (_syncingRadialUi) return;
+                if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
+                _engine.S.Radial.Enabled = false;
+                RadialMenuMode.Close("停用");
+                _engine.S.Save();
+                SyncModeTabDots();
+                OnNotify("已停用圆盘菜单");
+            };
+            RadialWheel.SectorSelected += sec =>
+            {
+                _radialSelectedSector = sec;
+                if (_engine.S.SoundFeedback && SoundFx.Enabled) SoundFx.RadialHover();
+                BuildBindings();
+            };
+            RadialWheel.SubClicked += (sec, sub) =>
+            {
+                _radialSelectedSector = sec;
+                OpenRadialSectorEditor(sec);
+            };
+
             TabEdge.Click += (s, e) => SetTab("edge");
             TabTap.Click += (s, e) => SetTab("tap");
-            TabPad.Click += (s, e) => SetTab("pad");
-            TabVideo.Click += (s, e) => SetTab("video");
-            TabNumpad.Click += (s, e) => SetTab("numpad");
-            TabRadial.Click += (s, e) => SetTab("radial");
             SetTab(_engine.S.LastTab == "radial" ? "radial"
                  : _engine.S.LastTab == "numpad" ? "numpad"
                  : _engine.S.LastTab == "video" ? "video"
                  : _engine.S.LastTab == "pad" ? "pad"
+                 : _engine.S.LastTab == "prefs" ? "prefs"
+                 : _engine.S.LastTab == "sync" ? "sync"
                  : _engine.S.LastTab == "tap" ? "tap" : "edge");
 
             // 定时器间隔自适应：有报文时 33ms（点阵图 30fps，跟手），空闲时 100ms。
@@ -141,18 +240,19 @@ namespace EdgePad
             SldVolume.ValueChanged += OnVolumeChanged;
             ChkClick.Checked += OnClickSoundChanged;
             ChkClick.Unchecked += OnClickSoundChanged;
-            ChkSoundTest.Click += (s, e) =>
+            BtnSoundTest.Click += (s, e) =>
             {
-                ChkSoundTest.IsChecked = false;
-                // 依次试听三种点击音：单击 → 双击 → 右键
-                SoundFx.ClickLeft();
-                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+                // 依次试听：手势反馈音 → 单击 → 双击 → 右键 → 圆盘确认
+                SoundFx.Tap();
+                var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
                 int step = 0;
                 t.Tick += (s2, e2) =>
                 {
                     step++;
-                    if (step == 1) SoundFx.ClickDouble();
-                    else if (step == 2) SoundFx.ClickRight();
+                    if (step == 1) SoundFx.ClickLeft();
+                    else if (step == 2) SoundFx.ClickDouble();
+                    else if (step == 3) SoundFx.ClickRight();
+                    else if (step == 4) SoundFx.RadialConfirm();
                     else t.Stop();
                 };
                 t.Start();
@@ -364,6 +464,7 @@ namespace EdgePad
             _engine.Tick();
 
             long nowMs = Environment.TickCount64;
+            if (_recorder != null) _recorder.Tick(nowMs);
 
             // 手离开 300ms 后把定时器降频，空闲时不再 30fps 空转
             if (nowMs - _lastReportMs > 300 && _ui.Interval.TotalMilliseconds < 90)
@@ -744,6 +845,7 @@ namespace EdgePad
 
             if (_tray != null) { _tray.Dispose(); _tray = null; }
             GestureHud.CloseHud();
+            SoundFx.Shutdown();
             Toast.CloseCurrent();
 
             Log.Write("== EdgePad 退出 ==");
@@ -1255,7 +1357,7 @@ namespace EdgePad
             if (_applying) return;
             _engine.S.SoundFeedback = ChkSound.IsChecked == true;
             SoundFx.Volume = _engine.S.SoundVolume;
-            if (_engine.S.SoundFeedback) { SoundFx.Prewarm(); SoundFx.Tick(); }   // 打开时用执行音确认
+            if (_engine.S.SoundFeedback) { SoundFx.Prewarm(); SoundFx.Tap(); }   // 打开时用执行音确认
             UpdateTrayState();
             _engine.S.Save();
         }
@@ -1334,42 +1436,71 @@ namespace EdgePad
                  : tab == "numpad" ? "numpad"
                  : tab == "video" ? "video"
                  : tab == "pad" ? "pad"
+                 : tab == "prefs" ? "prefs"
+                 : tab == "sync" ? "sync"
                  : tab == "tap" ? "tap" : "edge";
             if (_engine.S.LastTab != _tab) { _engine.S.LastTab = _tab; _engine.S.Save(); }
 
+            // 左侧导航栏高亮
+            NavEdges.Tag = (_tab == "edge" || _tab == "tap") ? "active" : null;
+            NavGestures.Tag = _tab == "pad" ? "active" : null;
+            NavRadial.Tag = _tab == "radial" ? "active" : null;
+            NavVideo.Tag = _tab == "video" ? "active" : null;
+            NavNumpad.Tag = _tab == "numpad" ? "active" : null;
+            NavPrefs.Tag = _tab == "prefs" ? "active" : null;
+            NavSync.Tag = _tab == "sync" ? "active" : null;
+
+            // 中间上下文舞台切换
+            bool showPad = _tab == "edge" || _tab == "tap" || _tab == "pad" || _tab == "video" || _tab == "numpad";
+            StagePad.Visibility = showPad ? Visibility.Visible : Visibility.Collapsed;
+            StageRadial.Visibility = _tab == "radial" ? Visibility.Visible : Visibility.Collapsed;
+            StagePrefs.Visibility = _tab == "prefs" ? Visibility.Visible : Visibility.Collapsed;
+            StageSync.Visibility = _tab == "sync" ? Visibility.Visible : Visibility.Collapsed;
+
+            if (_tab == "video") TxtStageTitle.Text = "9 分区观影触控板视图";
+            else if (_tab == "numpad") TxtStageTitle.Text = "5×4 触控板数字小键盘预览";
+            else if (_tab == "pad") TxtStageTitle.Text = "全板多指与轨迹画布";
+            else TxtStageTitle.Text = "触控板交互画布";
+            PadLegend.Visibility = (_tab == "edge" || _tab == "tap" || _tab == "video") ? Visibility.Visible : Visibility.Collapsed;
+
+            // 右侧二级分段条（仅边缘与角落页显示）
+            EdgeSubBar.Visibility = (_tab == "edge" || _tab == "tap") ? Visibility.Visible : Visibility.Collapsed;
             var accentLight = (Brush)FindResource("AccentLight");
             var dim = (Brush)FindResource("Dim");
             var activeBg = new SolidColorBrush(Color.FromRgb(0x23, 0x1D, 0x40));
             var activeBd = new SolidColorBrush(Color.FromRgb(0x4A, 0x39, 0x8F));
-
-            Button[] tabs = { TabEdge, TabTap, TabPad, TabVideo, TabNumpad, TabRadial };
-            string[] ids = { "edge", "tap", "pad", "video", "numpad", "radial" };
-            for (int i = 0; i < tabs.Length; i++)
+            Button[] subTabs = { TabEdge, TabTap };
+            string[] subIds = { "edge", "tap" };
+            for (int i = 0; i < subTabs.Length; i++)
             {
-                bool on = ids[i] == _tab;
-                tabs[i].Background = on ? activeBg : Brushes.Transparent;
-                tabs[i].BorderBrush = on ? activeBd : Brushes.Transparent;
-                tabs[i].Foreground = on ? accentLight : dim;
+                bool on = subIds[i] == _tab;
+                subTabs[i].Background = on ? activeBg : Brushes.Transparent;
+                subTabs[i].BorderBrush = on ? activeBd : Brushes.Transparent;
+                subTabs[i].Foreground = on ? accentLight : dim;
             }
 
             SyncPadVideoView();
             SyncModeTabDots();
 
             if (_tab == "edge")
-                TxtHint.Text = "拖动左侧紫色边界线可调整边缘触发带宽度；手指须从带内起手并沿边滑动。\n"
+                TxtHint.Text = "拖动中间画布紫色边界线可调整边缘触发带宽度；手指须从带内起手并沿边滑动。\n"
                              + "顶边缘左右滑动默认调节屏幕亮度，左边缘上下滑动默认调节音量。";
             else if (_tab == "tap")
                 TxtHint.Text = "角落为横纵边缘交界区（随边缘带宽度自适应）；角落内滑动仍走边缘滑动。\n"
                              + "同时绑定双击与三击时，双击会等待 0.5 秒三击窗口；右下角默认在防误触区内。";
             else if (_tab == "video")
                 TxtHint.Text = "视频模式激活时自动放宽边缘带并放行右边缘/右下角，防止掌托误吞音量与下一集。\n"
-                             + "可直接在左侧触控板预览图中拖动四条边界线调整视频模式边缘宽度。";
+                             + "可直接在中间触控板预览图中拖动四条边界线调整视频模式边缘宽度。";
             else if (_tab == "numpad")
                 TxtHint.Text = "纯软件 5×4 触控板数字小键盘：落指在悬浮窗瞄准、抬指上屏、滑偏可修正、滑出外圈留白取消。\n"
                              + "单指期间自动冻结光标不干扰外接鼠标，双指滚动原生放行，三指轻拍 / 顶边横划 / Alt+N 随时退出。";
             else if (_tab == "radial")
-                TxtHint.Text = "单指长按底边缘中段呼出圆盘（第二指落板可零等待秒开），以第二指落点为圆心滑动选择，外推展开二级弧，松手执行。\n"
-                             + "应用级配置优先级最高，留空扇区自动继承「通用」配置对应方向。";
+                TxtHint.Text = "点击中间圆盘任意扇区即可在右侧查看与编辑；留空扇区自动继承「通用」配置对应方向。\n"
+                             + "单指长按底边缘中段呼出圆盘（第二指落板零等待秒开），外推展开二级弧，松手执行。";
+            else if (_tab == "prefs")
+                TxtHint.Text = "所有全局防误触开关、音频反馈与视觉辅助均实时生效并自动保存。";
+            else if (_tab == "sync")
+                TxtHint.Text = "通过方案管理可导出/导入 JSON 备份，或使用 WebDAV 在多台电脑之间合并同步配置。";
             else
                 TxtHint.Text = "三指手势 / 双指轨迹 / 三指轨迹：使用前建议在系统设置中把「三指手势」设为「无」、\n"
                              + "关闭「双指滚动」，避免系统抢走事件导致两边同时触发。三指拖动与三指轨迹\n"
@@ -1401,6 +1532,18 @@ namespace EdgePad
             if (_tab == "radial")
             {
                 BuildRadialPanel(textBrush, subBrush, dimBrush, accentBrush);
+                return;
+            }
+
+            if (_tab == "prefs")
+            {
+                BuildPrefsInspector(textBrush, subBrush, dimBrush, accentBrush);
+                return;
+            }
+
+            if (_tab == "sync")
+            {
+                BuildSyncInspector(textBrush, subBrush, dimBrush, accentBrush);
                 return;
             }
 
@@ -2148,261 +2291,280 @@ namespace EdgePad
             LogTrace("圆盘执行 [" + profileName + "] " + label + detail);
         }
 
+        private void SyncRadialStage(RadialSettings radial, RadialProfile profile)
+        {
+            _syncingRadialUi = true;
+            try
+            {
+                if (SwRadialTop != null) SwRadialTop.IsChecked = radial.Enabled;
+                if (CmbRadialProfile != null)
+                {
+                    CmbRadialProfile.Items.Clear();
+                    CmbRadialProfile.Items.Add("★ 通用配置（默认兜底）");
+                    int selIdx = 0;
+                    for (int i = 0; i < radial.Apps.Count; i++)
+                    {
+                        var a = radial.Apps[i];
+                        CmbRadialProfile.Items.Add(a.Name + "（" + string.Join(", ", a.Processes) + "）");
+                        if (a.Id == _radialSelectedProfileId) selIdx = i + 1;
+                    }
+                    CmbRadialProfile.SelectedIndex = selIdx;
+                }
+                if (RadialWheel != null)
+                {
+                    RadialWheel.SetData(profile, radial.Global, _radialSelectedSector);
+                }
+            }
+            finally
+            {
+                _syncingRadialUi = false;
+            }
+        }
+
+        private void OpenRadialSectorEditor(int sectorIdx)
+        {
+            if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
+            var radial = _engine.S.Radial;
+            radial.EnsureValid();
+            var profile = FindSelectedRadialProfile(radial);
+            bool isGlobal = ReferenceEquals(profile, radial.Global);
+            profile.EnsureSectors();
+            var ownItem = profile.Sectors[sectorIdx];
+            var dlg = new RadialSectorDialog(profile.Name, sectorIdx, ownItem, !isGlobal) { Owner = this };
+            if (dlg.ShowDialog() == true)
+            {
+                profile.Sectors[sectorIdx] = dlg.Result;
+                _engine.S.Save();
+                BuildBindings();
+                OnNotify("已更新圆盘 [" + profile.Name + "] " + RadialSettings.DirectionShortNames[sectorIdx]);
+            }
+        }
+
         private void BuildRadialPanel(Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
         {
             if (_engine.S.Radial == null) _engine.S.Radial = RadialSettings.CreateDefault();
             var radial = _engine.S.Radial;
             radial.EnsureValid();
 
-            var cardBg = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x24));
-            var cardBd = new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3F));
-
-            // 1. 总开关 + 预览卡片
-            var toggleCard = new Border
-            {
-                Background = radial.Enabled ? new SolidColorBrush(Color.FromRgb(0x1B, 0x18, 0x30)) : cardBg,
-                BorderBrush = radial.Enabled ? new SolidColorBrush(Color.FromRgb(0x8B, 0x6E, 0xFF)) : cardBd,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(12, 10, 12, 10),
-                Margin = new Thickness(0, 0, 0, 10)
-            };
-            var toggleDock = new DockPanel();
-            var swRadial = new CheckBox
-            {
-                Style = (Style)FindResource("Switch"),
-                IsChecked = radial.Enabled,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            swRadial.Checked += (s, e) => { radial.Enabled = true; _engine.S.Save(); SyncModeTabDots(); BuildBindings(); };
-            swRadial.Unchecked += (s, e) => { radial.Enabled = false; RadialMenuMode.Close("停用"); _engine.S.Save(); SyncModeTabDots(); BuildBindings(); };
-            DockPanel.SetDock(swRadial, Dock.Right);
-            toggleDock.Children.Add(swRadial);
-
-            var btnPreview = new Button
-            {
-                Content = "预览",
-                Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(10, 4, 10, 4),
-                FontSize = 11,
-                Margin = new Thickness(0, 0, 10, 0),
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            btnPreview.Click += (s, e) =>
-            {
-                var p = FindSelectedRadialProfile(radial);
-                var menu = BuildResolvedPreview(radial, p);
-                RadialMenuMode.OpenPreview(radial, menu);
-            };
-            DockPanel.SetDock(btnPreview, Dock.Right);
-            toggleDock.Children.Add(btnPreview);
-
-            var toggleInfo = new StackPanel();
-            toggleInfo.Children.Add(new TextBlock
-            {
-                Text = radial.Enabled ? "双指圆盘菜单 · 已启用" : "双指圆盘菜单 · 未启用",
-                Foreground = radial.Enabled ? accentBrush : textBrush,
-                FontSize = 13,
-                FontWeight = FontWeights.SemiBold
-            });
-            toggleInfo.Children.Add(new TextBlock
-            {
-                Text = "拇指长按底边缘中段呼出，另一指滑动选区松手执行",
-                Foreground = dimBrush,
-                FontSize = 11,
-                Margin = new Thickness(0, 2, 0, 0)
-            });
-            toggleDock.Children.Add(toggleInfo);
-            toggleCard.Child = toggleDock;
-            BindingsPanel.Children.Add(toggleCard);
-
-            // 2. 交互参数卡片
-            var cfgCard = new Border
-            {
-                Background = cardBg,
-                BorderBrush = cardBd,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(12, 10, 12, 10),
-                Margin = new Thickness(0, 0, 0, 10)
-            };
-            var cfgStack = new StackPanel();
-
-            var holdHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-            var holdValTb = new TextBlock { Text = radial.HoldMs + " ms", Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.SemiBold };
-            DockPanel.SetDock(holdValTb, Dock.Right);
-            holdHeader.Children.Add(holdValTb);
-            holdHeader.Children.Add(new TextBlock { Text = "底边缘单指静止长按呼出时间（第二指落板可零等待）", Foreground = subBrush, FontSize = 11.5 });
-            cfgStack.Children.Add(holdHeader);
-
-            var holdSlider = new Slider
-            {
-                Minimum = 160,
-                Maximum = 700,
-                TickFrequency = 20,
-                IsSnapToTickEnabled = true,
-                Value = Math.Max(160, Math.Min(700, radial.HoldMs)),
-                IsEnabled = !radial.TwoFingerOnly,
-                Opacity = radial.TwoFingerOnly ? 0.45 : 1.0,
-                Margin = new Thickness(0, 0, 0, 10)
-            };
-            holdSlider.ValueChanged += (s, e) =>
-            {
-                int v = (int)Math.Round(holdSlider.Value);
-                holdValTb.Text = v + " ms";
-                radial.HoldMs = v;
-                _engine.S.Save();
-            };
-            cfgStack.Children.Add(holdSlider);
-
-            Action<string, bool, Action<bool>> addChk = (label, initial, onToggle) =>
-            {
-                var chk = new CheckBox
-                {
-                    Content = label,
-                    IsChecked = initial,
-                    Foreground = textBrush,
-                    FontSize = 11.5,
-                    Margin = new Thickness(0, 0, 0, 6)
-                };
-                chk.Checked += (s, e) => { onToggle(true); _engine.S.Save(); };
-                chk.Unchecked += (s, e) => { onToggle(false); _engine.S.Save(); };
-                cfgStack.Children.Add(chk);
-            };
-
-            addChk("仅双指落板时呼出（禁用单指长按，彻底避免底边缘滑动/双击冲突）", radial.TwoFingerOnly, v =>
-            {
-                radial.TwoFingerOnly = v;
-                holdSlider.IsEnabled = !v;
-                holdSlider.Opacity = v ? 0.45 : 1.0;
-            });
-            addChk("以鼠标光标为中心弹出（取消勾选则屏幕居中弹出）", radial.PopupAtCursor, v => radial.PopupAtCursor = v);
-            addChk("食指松手执行后自动收起（取消勾选时拇指不抬可连发）", radial.AutoCloseOnRelease, v => radial.AutoCloseOnRelease = v);
-            addChk("视频模式下临时禁用圆盘菜单", radial.DisableInVideoMode, v => radial.DisableInVideoMode = v);
-
-            cfgCard.Child = cfgStack;
-            BindingsPanel.Children.Add(cfgCard);
-
-            // 3. 应用配置选择栏（通用 + 应用级）
             var profile = FindSelectedRadialProfile(radial);
             bool isGlobal = ReferenceEquals(profile, radial.Global);
+            profile.EnsureSectors();
+            if (_radialSelectedSector < 0 || _radialSelectedSector >= RadialProfile.SectorCount) _radialSelectedSector = 0;
 
-            var profCard = new Border
+            SyncRadialStage(radial, profile);
+
+            var cardBg = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x24));
+            var cardBd = new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3F));
+            var skyBrush = new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8));
+
+            int secIdx = _radialSelectedSector;
+            var ownItem = profile.Sectors[secIdx];
+            bool inherited = !isGlobal && (ownItem == null || ownItem.IsEmpty);
+            var effItem = inherited ? radial.Global.Sectors[secIdx] : ownItem;
+            string dirName = RadialSettings.DirectionShortNames[secIdx];
+            string titleLabel = (effItem != null && !string.IsNullOrWhiteSpace(effItem.Label)) ? effItem.Label : "未设置";
+
+            // 1. 当前选中扇区标题栏 + 继承状态
+            var headDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            if (!isGlobal)
+            {
+                if (inherited)
+                {
+                    var badge = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x22, 0x33)),
+                        BorderBrush = new SolidColorBrush(Color.FromRgb(0x2E, 0x33, 0x4D)),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(10),
+                        Padding = new Thickness(8, 3, 8, 3),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock { Text = "继承自通用", Foreground = subBrush, FontSize = 10.5 }
+                    };
+                    DockPanel.SetDock(badge, Dock.Right);
+                    headDock.Children.Add(badge);
+                }
+                else
+                {
+                    var btnRestore = new Button
+                    {
+                        Content = "恢复继承",
+                        Style = (Style)FindResource("GhostButton"),
+                        Padding = new Thickness(9, 4, 9, 4),
+                        FontSize = 11,
+                        Foreground = accentBrush,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    btnRestore.Click += (s, e) =>
+                    {
+                        profile.Sectors[secIdx] = new RadialItem();
+                        _engine.S.Save();
+                        BuildBindings();
+                        OnNotify("已恢复 [" + dirName + "] 继承通用配置");
+                    };
+                    DockPanel.SetDock(btnRestore, Dock.Right);
+                    headDock.Children.Add(btnRestore);
+                }
+            }
+            else
+            {
+                var badge = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x1A, 0x33)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x3E, 0x34, 0x6E)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock { Text = "全局兜底", Foreground = accentBrush, FontSize = 10.5 }
+                };
+                DockPanel.SetDock(badge, Dock.Right);
+                headDock.Children.Add(badge);
+            }
+
+            var headInfo = new StackPanel();
+            headInfo.Children.Add(new TextBlock { Text = dirName + "扇区", Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.Medium });
+            headInfo.Children.Add(new TextBlock { Text = titleLabel, Foreground = Brushes.White, FontSize = 15.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 1, 0, 0) });
+            headDock.Children.Add(headInfo);
+            BindingsPanel.Children.Add(headDock);
+
+            // 2. 一级动作卡片
+            var primaryCard = new Border
             {
                 Background = cardBg,
                 BorderBrush = cardBd,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(10, 9, 10, 9),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(13, 11, 13, 11),
                 Margin = new Thickness(0, 0, 0, 10)
             };
-            var profStack = new StackPanel();
+            var pStack = new StackPanel();
+            pStack.Children.Add(new TextBlock { Text = "一级动作（内环）", Foreground = subBrush, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) });
 
-            var profBar = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
-            var btnResetRadial = new Button
+            string actDisplay = (effItem != null && effItem.HasAction && effItem.Action != null)
+                ? (string.IsNullOrWhiteSpace(effItem.Action.Display) ? effItem.Action.Value : effItem.Action.Display)
+                : "未绑定动作";
+            string actDetail = (effItem != null && effItem.HasAction && effItem.Action != null && !string.IsNullOrWhiteSpace(effItem.Action.Value))
+                ? effItem.Action.Value : "";
+
+            var actBox = new Border
             {
-                Content = "恢复预设",
-                Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(8, 3, 8, 3),
-                FontSize = 11,
-                Margin = new Thickness(6, 0, 0, 0)
+                Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x18)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x28, 0x2C, 0x42)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 10)
             };
-            btnResetRadial.Click += (s, e) =>
+            var actBoxStack = new StackPanel();
+            actBoxStack.Children.Add(new TextBlock { Text = actDisplay, Foreground = Brushes.White, FontSize = 12.5, FontWeight = FontWeights.Medium });
+            if (!string.IsNullOrEmpty(actDetail) && actDetail != actDisplay)
+                actBoxStack.Children.Add(new TextBlock { Text = actDetail, Foreground = accentBrush, FontSize = 11, Margin = new Thickness(0, 2, 0, 0) });
+            actBox.Child = actBoxStack;
+            pStack.Children.Add(actBox);
+
+            var btnEditSector = new Button
             {
-                if (MessageBox.Show(this, "恢复全部圆盘菜单（通用 + 常用软件）为默认预设？", "恢复圆盘预设",
-                    MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
+                Content = "编辑此扇区动作与二级子项",
+                Style = (Style)FindResource("PrimaryButton"),
+                Padding = new Thickness(12, 7, 12, 7),
+                FontSize = 12
+            };
+            btnEditSector.Click += (s, e) => OpenRadialSectorEditor(secIdx);
+            pStack.Children.Add(btnEditSector);
+            primaryCard.Child = pStack;
+            BindingsPanel.Children.Add(primaryCard);
+
+            // 3. 二级外环子项预览卡
+            var subCard = new Border
+            {
+                Background = cardBg,
+                BorderBrush = cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(13, 11, 13, 11),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var subStack = new StackPanel();
+            int childCount = (effItem != null && effItem.HasChildren) ? effItem.Children.Count : 0;
+            var subHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var subCnt = new TextBlock { Text = childCount + " / 4", Foreground = skyBrush, FontSize = 11, FontWeight = FontWeights.SemiBold };
+            DockPanel.SetDock(subCnt, Dock.Right);
+            subHeader.Children.Add(subCnt);
+            subHeader.Children.Add(new TextBlock { Text = "二级外环（外推展开）", Foreground = subBrush, FontSize = 11.5, FontWeight = FontWeights.SemiBold });
+            subStack.Children.Add(subHeader);
+
+            if (childCount == 0)
+            {
+                subStack.Children.Add(new TextBlock
                 {
-                    bool keepOn = radial.Enabled;
-                    _engine.S.Radial = RadialSettings.CreateDefault();
-                    _engine.S.Radial.Enabled = keepOn;
-                    _radialSelectedProfileId = "global";
-                    _engine.S.Save();
-                    BuildBindings();
-                    OnNotify("已恢复圆盘菜单默认预设");
-                }
-            };
-            DockPanel.SetDock(btnResetRadial, Dock.Right);
-            profBar.Children.Add(btnResetRadial);
-
-            var btnAddApp = new Button
-            {
-                Content = "+ 新建应用",
-                Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(8, 3, 8, 3),
-                FontSize = 11,
-                Margin = new Thickness(6, 0, 0, 0)
-            };
-            btnAddApp.Click += (s, e) =>
-            {
-                var dlg = new RadialAppProfileDialog { Owner = this };
-                if (dlg.ShowDialog() == true)
-                {
-                    var np = new RadialProfile
-                    {
-                        Id = "app_" + Guid.NewGuid().ToString("N").Substring(0, 8),
-                        Name = dlg.ProfileName,
-                        Enabled = true,
-                        Processes = dlg.Processes,
-                        TitleKeywords = dlg.TitleKeywords
-                    };
-                    np.EnsureSectors();
-                    radial.Apps.Add(np);
-                    _radialSelectedProfileId = np.Id;
-                    _engine.S.Save();
-                    BuildBindings();
-                }
-            };
-            DockPanel.SetDock(btnAddApp, Dock.Right);
-            profBar.Children.Add(btnAddApp);
-
-            var cmbProfile = new ComboBox { FontSize = 11.5 };
-            cmbProfile.Items.Add("★ 通用配置（默认兜底）");
-            int selIdx = 0;
-            for (int i = 0; i < radial.Apps.Count; i++)
-            {
-                var a = radial.Apps[i];
-                cmbProfile.Items.Add(a.Name + "（" + string.Join(", ", a.Processes) + "）");
-                if (a.Id == _radialSelectedProfileId) selIdx = i + 1;
+                    Text = "暂无二级子项，当前为单层直达动作。点击上方「编辑」可添加最多 4 个外环子项。",
+                    Foreground = dimBrush,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    LineHeight = 16
+                });
             }
-            cmbProfile.SelectedIndex = selIdx;
-            cmbProfile.SelectionChanged += (s, e) =>
+            else
             {
-                int idx = cmbProfile.SelectedIndex;
-                _radialSelectedProfileId = (idx <= 0 || idx - 1 >= radial.Apps.Count) ? "global" : radial.Apps[idx - 1].Id;
-                BuildBindings();
-            };
-            profBar.Children.Add(cmbProfile);
-            profStack.Children.Add(profBar);
+                for (int ci = 0; ci < effItem.Children.Count; ci++)
+                {
+                    var ch = effItem.Children[ci];
+                    if (ch == null) continue;
+                    var chRow = new Border
+                    {
+                        Background = new SolidColorBrush(Color.FromRgb(0x0E, 0x10, 0x18)),
+                        BorderBrush = new SolidColorBrush(Color.FromRgb(0x23, 0x26, 0x38)),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(7),
+                        Padding = new Thickness(9, 6, 9, 6),
+                        Margin = new Thickness(0, 0, 0, 5)
+                    };
+                    var chDock = new DockPanel();
+                    string chVal = (ch.Action != null && !string.IsNullOrWhiteSpace(ch.Action.Value)) ? ch.Action.Value : (ch.Action != null ? ch.Action.Display : "");
+                    var chActTb = new TextBlock { Text = chVal, Foreground = skyBrush, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+                    DockPanel.SetDock(chActTb, Dock.Right);
+                    chDock.Children.Add(chActTb);
+                    chDock.Children.Add(new TextBlock
+                    {
+                        Text = string.IsNullOrWhiteSpace(ch.Label) ? "子项 " + (ci + 1) : ch.Label,
+                        Foreground = textBrush,
+                        FontSize = 12,
+                        VerticalAlignment = VerticalAlignment.Center
+                    });
+                    chRow.Child = chDock;
+                    subStack.Children.Add(chRow);
+                }
+            }
+            subCard.Child = subStack;
+            BindingsPanel.Children.Add(subCard);
 
+            // 4. 若当前选中应用级配置，展示进程规则快捷条
             if (!isGlobal)
             {
-                var appMeta = new DockPanel();
-                var btnDelApp = new Button
+                var appCard = new Border
                 {
-                    Content = "删除",
-                    Style = (Style)FindResource("GhostButton"),
-                    Padding = new Thickness(8, 2, 8, 2),
-                    FontSize = 10.5,
-                    Margin = new Thickness(6, 0, 0, 0)
+                    Background = cardBg,
+                    BorderBrush = cardBd,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(12, 9, 12, 9),
+                    Margin = new Thickness(0, 0, 0, 10)
                 };
-                btnDelApp.Click += (s, e) =>
+                var appStack = new StackPanel();
+                var chkAppOn = new CheckBox
                 {
-                    radial.Apps.Remove(profile);
-                    _radialSelectedProfileId = "global";
-                    _engine.S.Save();
-                    BuildBindings();
+                    Content = "启用「" + profile.Name + "」规则（" + string.Join(", ", profile.Processes) + "）",
+                    IsChecked = profile.Enabled,
+                    Foreground = textBrush,
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 0, 8)
                 };
-                DockPanel.SetDock(btnDelApp, Dock.Right);
-                appMeta.Children.Add(btnDelApp);
+                chkAppOn.Checked += (s, e) => { profile.Enabled = true; _engine.S.Save(); };
+                chkAppOn.Unchecked += (s, e) => { profile.Enabled = false; _engine.S.Save(); };
+                appStack.Children.Add(chkAppOn);
 
-                var btnEditApp = new Button
-                {
-                    Content = "编辑进程",
-                    Style = (Style)FindResource("GhostButton"),
-                    Padding = new Thickness(8, 2, 8, 2),
-                    FontSize = 10.5,
-                    Margin = new Thickness(6, 0, 0, 0)
-                };
+                var appBtns = new StackPanel { Orientation = Orientation.Horizontal };
+                var btnEditApp = new Button { Content = "编辑进程规则", Style = (Style)FindResource("GhostButton"), Padding = new Thickness(10, 4, 10, 4), FontSize = 11, Margin = new Thickness(0, 0, 6, 0) };
                 btnEditApp.Click += (s, e) =>
                 {
                     var dlg = new RadialAppProfileDialog(profile) { Owner = this };
@@ -2415,129 +2577,203 @@ namespace EdgePad
                         BuildBindings();
                     }
                 };
-                DockPanel.SetDock(btnEditApp, Dock.Right);
-                appMeta.Children.Add(btnEditApp);
-
-                var chkAppOn = new CheckBox
+                var btnDelApp = new Button { Content = "删除此应用配置", Style = (Style)FindResource("GhostButton"), Padding = new Thickness(10, 4, 10, 4), FontSize = 11 };
+                btnDelApp.Click += (s, e) =>
                 {
-                    Content = "启用此应用规则（进程：" + string.Join(", ", profile.Processes) + "）",
-                    IsChecked = profile.Enabled,
-                    Foreground = subBrush,
-                    FontSize = 11,
-                    VerticalAlignment = VerticalAlignment.Center
+                    radial.Apps.Remove(profile);
+                    _radialSelectedProfileId = "global";
+                    _engine.S.Save();
+                    BuildBindings();
                 };
-                chkAppOn.Checked += (s, e) => { profile.Enabled = true; _engine.S.Save(); };
-                chkAppOn.Unchecked += (s, e) => { profile.Enabled = false; _engine.S.Save(); };
-                appMeta.Children.Add(chkAppOn);
-                profStack.Children.Add(appMeta);
+                appBtns.Children.Add(btnEditApp);
+                appBtns.Children.Add(btnDelApp);
+                appStack.Children.Add(appBtns);
+                appCard.Child = appStack;
+                BindingsPanel.Children.Add(appCard);
             }
 
-            profCard.Child = profStack;
-            BindingsPanel.Children.Add(profCard);
-
-            // 4. 8 扇区列表
-            profile.EnsureSectors();
-            for (int i = 0; i < RadialProfile.SectorCount; i++)
+            // 5. 可折叠的高级触发参数卡
+            var advCard = new Border
             {
-                int sectorIdx = i;
-                var ownItem = profile.Sectors[i];
-                bool inherited = !isGlobal && ownItem.IsEmpty;
-                var effItem = inherited ? radial.Global.Sectors[i] : ownItem;
+                Background = new SolidColorBrush(Color.FromRgb(0x14, 0x16, 0x22)),
+                BorderBrush = cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(12, 9, 12, 9)
+            };
+            var advStack = new StackPanel();
+            var advToggle = new Button
+            {
+                Style = (Style)FindResource("GhostButton"),
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0, 2, 0, 2),
+                HorizontalContentAlignment = HorizontalAlignment.Stretch
+            };
+            var advHeadDock = new DockPanel();
+            var advArrow = new TextBlock { Text = _radialAdvExpanded ? "▾" : "▸", Foreground = dimBrush, FontSize = 12 };
+            DockPanel.SetDock(advArrow, Dock.Right);
+            advHeadDock.Children.Add(advArrow);
+            advHeadDock.Children.Add(new TextBlock { Text = "高级触发参数与预设重置", Foreground = subBrush, FontSize = 11.5, FontWeight = FontWeights.Medium });
+            advToggle.Content = advHeadDock;
+            advToggle.Click += (s, e) => { _radialAdvExpanded = !_radialAdvExpanded; BuildBindings(); };
+            advStack.Children.Add(advToggle);
 
-                var rowBorder = new Border
+            if (_radialAdvExpanded)
+            {
+                var body = new StackPanel { Margin = new Thickness(0, 10, 0, 0) };
+                var holdHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                var holdValTb = new TextBlock { Text = radial.HoldMs + " ms", Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.SemiBold };
+                DockPanel.SetDock(holdValTb, Dock.Right);
+                holdHeader.Children.Add(holdValTb);
+                holdHeader.Children.Add(new TextBlock { Text = "底边缘单指长按呼出时间", Foreground = subBrush, FontSize = 11 });
+                body.Children.Add(holdHeader);
+
+                var holdSlider = new Slider
                 {
-                    Background = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x24)),
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x23, 0x26, 0x38)),
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(10, 7, 10, 7),
-                    Margin = new Thickness(0, 0, 0, 6)
+                    Minimum = 160,
+                    Maximum = 700,
+                    TickFrequency = 20,
+                    IsSnapToTickEnabled = true,
+                    Value = Math.Max(160, Math.Min(700, radial.HoldMs)),
+                    IsEnabled = !radial.TwoFingerOnly,
+                    Opacity = radial.TwoFingerOnly ? 0.45 : 1.0,
+                    Margin = new Thickness(0, 0, 0, 10)
                 };
-
-                var grid = new Grid();
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-                var left = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center };
-                var pill = new Border
+                holdSlider.ValueChanged += (s, e) =>
                 {
-                    Background = new SolidColorBrush(Color.FromRgb(0x20, 0x22, 0x33)),
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(6, 2, 6, 2),
-                    Margin = new Thickness(0, 0, 8, 0),
-                    MinWidth = 42,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
+                    int v = (int)Math.Round(holdSlider.Value);
+                    holdValTb.Text = v + " ms";
+                    radial.HoldMs = v;
+                    _engine.S.Save();
+                };
+                body.Children.Add(holdSlider);
+
+                Action<string, bool, Action<bool>> addChk = (label, initial, onToggle) =>
+                {
+                    var chk = new CheckBox
                     {
-                        Text = RadialSettings.DirectionShortNames[i],
-                        Foreground = subBrush,
+                        Content = label,
+                        IsChecked = initial,
+                        Foreground = textBrush,
                         FontSize = 11,
-                        HorizontalAlignment = HorizontalAlignment.Center
-                    }
+                        Margin = new Thickness(0, 0, 0, 6)
+                    };
+                    chk.Checked += (s, e) => { onToggle(true); _engine.S.Save(); };
+                    chk.Unchecked += (s, e) => { onToggle(false); _engine.S.Save(); };
+                    body.Children.Add(chk);
                 };
-                DockPanel.SetDock(pill, Dock.Left);
-                left.Children.Add(pill);
 
-                var infoStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                var mainTb = new TextBlock { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
-                string labelText = !string.IsNullOrWhiteSpace(effItem.Label) ? effItem.Label : "未设置";
-                if (inherited)
+                addChk("仅双指落板时呼出（彻底防底边冲突）", radial.TwoFingerOnly, v =>
                 {
-                    mainTb.Inlines.Add(new Run("继承通用 · ") { Foreground = dimBrush, FontSize = 11 });
-                    mainTb.Inlines.Add(new Run(labelText) { Foreground = subBrush });
-                }
-                else
-                {
-                    mainTb.Inlines.Add(new Run(labelText) { Foreground = textBrush, FontWeight = FontWeights.Medium });
-                }
-                if (effItem.HasAction && effItem.Action != null && !string.IsNullOrEmpty(effItem.Action.Value))
-                {
-                    mainTb.Inlines.Add(new Run("  " + effItem.Action.Value) { Foreground = accentBrush, FontSize = 11 });
-                }
-                infoStack.Children.Add(mainTb);
+                    radial.TwoFingerOnly = v;
+                    holdSlider.IsEnabled = !v;
+                    holdSlider.Opacity = v ? 0.45 : 1.0;
+                });
+                addChk("以鼠标光标为中心弹出", radial.PopupAtCursor, v => radial.PopupAtCursor = v);
+                addChk("食指松手执行后自动收起", radial.AutoCloseOnRelease, v => radial.AutoCloseOnRelease = v);
+                addChk("视频模式下临时禁用圆盘", radial.DisableInVideoMode, v => radial.DisableInVideoMode = v);
 
-                if (effItem.HasChildren)
+                var btnResetRadial = new Button
                 {
-                    var names = new List<string>();
-                    foreach (var c in effItem.Children) if (c != null && !string.IsNullOrWhiteSpace(c.Label)) names.Add(c.Label);
-                    infoStack.Children.Add(new TextBlock
-                    {
-                        Text = "二级外环 ▸ " + string.Join(" / ", names),
-                        Foreground = dimBrush,
-                        FontSize = 10.5,
-                        TextTrimming = TextTrimming.CharacterEllipsis,
-                        Margin = new Thickness(0, 1, 0, 0)
-                    });
-                }
-
-                left.Children.Add(infoStack);
-                Grid.SetColumn(left, 0);
-                grid.Children.Add(left);
-
-                var btnEdit = new Button
-                {
-                    Content = "编辑",
+                    Content = "恢复圆盘默认预设（通用 + 常用软件）",
                     Style = (Style)FindResource("GhostButton"),
-                    Padding = new Thickness(10, 4, 10, 4),
-                    FontSize = 11
+                    Padding = new Thickness(10, 5, 10, 5),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 4, 0, 0)
                 };
-                btnEdit.Click += (s, e) =>
+                btnResetRadial.Click += (s, e) =>
                 {
-                    var dlg = new RadialSectorDialog(profile.Name, sectorIdx, ownItem, !isGlobal) { Owner = this };
-                    if (dlg.ShowDialog() == true)
+                    if (MessageBox.Show(this, "恢复全部圆盘菜单（通用 + 常用软件）为默认预设？", "恢复圆盘预设",
+                        MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
                     {
-                        profile.Sectors[sectorIdx] = dlg.Result;
+                        bool keepOn = radial.Enabled;
+                        _engine.S.Radial = RadialSettings.CreateDefault();
+                        _engine.S.Radial.Enabled = keepOn;
+                        _radialSelectedProfileId = "global";
                         _engine.S.Save();
                         BuildBindings();
-                        OnNotify("已更新圆盘 [" + profile.Name + "] " + RadialSettings.DirectionShortNames[sectorIdx]);
+                        OnNotify("已恢复圆盘菜单默认预设");
                     }
                 };
-                Grid.SetColumn(btnEdit, 1);
-                grid.Children.Add(btnEdit);
-
-                rowBorder.Child = grid;
-                BindingsPanel.Children.Add(rowBorder);
+                body.Children.Add(btnResetRadial);
+                advStack.Children.Add(body);
             }
+
+            advCard.Child = advStack;
+            BindingsPanel.Children.Add(advCard);
+        }
+
+        private void BuildPrefsInspector(Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            var cardBg = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x24));
+            var cardBd = new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3F));
+
+            BindingsPanel.Children.Add(new TextBlock { Text = "设置概览", Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.Medium, Margin = new Thickness(0, 0, 0, 2) });
+            BindingsPanel.Children.Add(new TextBlock { Text = "触控与音效说明", Foreground = Brushes.White, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+
+            Action<string, string> addTip = (title, body) =>
+            {
+                var b = new Border
+                {
+                    Background = cardBg,
+                    BorderBrush = cardBd,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(11),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+                var sp = new StackPanel();
+                sp.Children.Add(new TextBlock { Text = title, Foreground = textBrush, FontSize = 12, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
+                sp.Children.Add(new TextBlock { Text = body, Foreground = subBrush, FontSize = 11, LineHeight = 16.5, TextWrapping = TextWrapping.Wrap });
+                b.Child = sp;
+                BindingsPanel.Children.Add(b);
+            };
+
+            addTip("持久软混音音频引擎", "采用后台 waveOut 持久流并在落指时提前唤醒声卡功放，消除首声被吞与频繁开关流导致的时响时不响；空闲 12 秒自动释放不阻休眠。");
+            addTip("圆盘专属 6 态音效", "开启「手势与圆盘提示音」后，圆盘呼出、划过一级扇区、进入外环二级子项、退回中心区、执行确认与取消收起均有独立音色反馈。");
+            addTip("防误触与物理打字识别", "仅真实物理键盘会触发打字防误触，程序自身注入的音量/快捷键不再打断边缘滑动与光标冻结。");
+        }
+
+        private void BuildSyncInspector(Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            var cardBg = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x24));
+            var cardBd = new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3F));
+
+            BindingsPanel.Children.Add(new TextBlock { Text = "配置信息", Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.Medium, Margin = new Thickness(0, 0, 0, 2) });
+            BindingsPanel.Children.Add(new TextBlock { Text = "当前本地与同步状态", Foreground = Brushes.White, FontSize = 15, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 12) });
+
+            bool hasDav = !string.IsNullOrWhiteSpace(_engine.S.WebDavUrl);
+            var card = new Border
+            {
+                Background = cardBg,
+                BorderBrush = cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var sp = new StackPanel();
+            sp.Children.Add(new TextBlock { Text = "WebDAV 状态", Foreground = dimBrush, FontSize = 11 });
+            sp.Children.Add(new TextBlock
+            {
+                Text = hasDav ? ("已配置：" + _engine.S.WebDavUrl) : "尚未配置 WebDAV 云同步",
+                Foreground = hasDav ? new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)) : subBrush,
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 10)
+            });
+            sp.Children.Add(new TextBlock { Text = "配置文件路径", Foreground = dimBrush, FontSize = 11 });
+            sp.Children.Add(new TextBlock
+            {
+                Text = Settings.Path,
+                Foreground = subBrush,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            card.Child = sp;
+            BindingsPanel.Children.Add(card);
         }
 
         private void SyncModeTabDots()
@@ -2659,6 +2895,8 @@ namespace EdgePad
             {
                 _recorder = null;
                 ClickSuppressor.Disarm();
+                ClickSuppressor.DisarmPointerFreeze();
+                Native.ClipCursor(IntPtr.Zero);
             }
 
             if (rec.DialogResult == true && rec.Saved != null)

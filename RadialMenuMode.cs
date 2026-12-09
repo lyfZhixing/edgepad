@@ -73,6 +73,8 @@ namespace EdgePad
         private static double _lastDx, _lastDy, _lastRadius;
         private static int _hoverSector = -1;
         private static int _hoverSub = -1;
+        private static long _lastHoverSoundMs;
+        private const int HoverSoundDebounceMs = 35;
 
         private const double BottomMidXMin = 0.15;
         private const double BottomMidXMax = 0.85;
@@ -111,7 +113,7 @@ namespace EdgePad
             }
         }
 
-        public static void Close(string reason = null)
+        public static void Close(string reason = null, bool playCancelSound = false)
         {
             if (!_active)
             {
@@ -133,6 +135,7 @@ namespace EdgePad
 
             ClickSuppressor.DisarmPointerFreeze();
             ClickSuppressor.Arm(LiftClickSuppressMs);
+            if (playCancelSound && SoundFx.Enabled) SoundFx.RadialClose();
             try { var h = Changed; if (h != null) h(false, reason); } catch { }
             EmitState(-1, -1, null);
         }
@@ -181,11 +184,8 @@ namespace EdgePad
                 if (n == 0)
                 {
                     // 全抬手：若选择指之前停在有效项上则执行并关闭
-                    if (_selectorActive)
-                    {
-                        TryExecuteHovered(dryRun);
-                    }
-                    Close("松手");
+                    bool fired = _selectorActive && TryExecuteHovered(s.SoundFeedback, dryRun);
+                    Close("松手", playCancelSound: !fired && !dryRun && s.SoundFeedback);
                     return true;
                 }
 
@@ -193,11 +193,8 @@ namespace EdgePad
                 if (anchor == null)
                 {
                     // 拇指（锚定指）先松手：若食指停在有效项则立即执行并关闭
-                    if (_selectorActive)
-                    {
-                        TryExecuteHovered(dryRun);
-                    }
-                    Close("拇指松手");
+                    bool fired = _selectorActive && TryExecuteHovered(s.SoundFeedback, dryRun);
+                    Close("拇指松手", playCancelSound: !fired && !dryRun && s.SoundFeedback);
                     return true;
                 }
 
@@ -228,7 +225,21 @@ namespace EdgePad
                         return true;
                     }
 
+                    int prevSec = _hoverSector;
+                    int prevSub = _hoverSub;
                     UpdateSelection(sel.X, sel.Y, maxX, maxY);
+                    if (!dryRun && s.SoundFeedback && SoundFx.Enabled
+                        && (_hoverSector != prevSec || _hoverSub != prevSub))
+                    {
+                        long nowMs = Environment.TickCount64;
+                        if (nowMs - _lastHoverSoundMs >= HoverSoundDebounceMs)
+                        {
+                            _lastHoverSoundMs = nowMs;
+                            if (_hoverSector == -1 && prevSec >= 0) SoundFx.RadialBack();
+                            else if (_hoverSub >= 0) SoundFx.RadialSub();
+                            else if (_hoverSector >= 0) SoundFx.RadialHover();
+                        }
+                    }
                     EmitState(-1, -1, null);
                     return true;
                 }
@@ -245,7 +256,7 @@ namespace EdgePad
                         _lastDy = 0;
                         _lastRadius = 0;
 
-                        bool fired = TryExecuteHovered(dryRun);
+                        bool fired = TryExecuteHovered(s.SoundFeedback, dryRun);
                         _hoverSector = -1;
                         _hoverSub = -1;
 
@@ -333,7 +344,7 @@ namespace EdgePad
 
                 if (!radial.TwoFingerOnly && now - _anchorDownMs >= ClampHoldMs(radial.HoldMs))
                 {
-                    OpenMenu(now, radial, dryRun);
+                    OpenMenu(now, radial, s.SoundFeedback, dryRun);
                     return true;
                 }
                 return false;
@@ -355,7 +366,7 @@ namespace EdgePad
 
                     if (adx < HoldMaxDriftX && ady < HoldMaxDriftY && ony < 1.0 - bandB * 0.5)
                     {
-                        OpenMenu(now, radial, dryRun);
+                        OpenMenu(now, radial, s.SoundFeedback, dryRun);
                         // 立刻将第二根手指登记为选择指
                         _selectorActive = true;
                         _selectorId = other.Id;
@@ -401,7 +412,7 @@ namespace EdgePad
                 // 所以只要没收到 n=0 报文且未被拉黑，手指就是静止按着的；到 HoldMs 即可呼出。
                 if (now - _anchorDownMs >= ClampHoldMs(radial.HoldMs))
                 {
-                    OpenMenu(now, radial, dryRun);
+                    OpenMenu(now, radial, s.SoundFeedback, dryRun);
                     return true;
                 }
             }
@@ -435,7 +446,7 @@ namespace EdgePad
             return null;
         }
 
-        private static void OpenMenu(long now, RadialSettings radial, bool dryRun)
+        private static void OpenMenu(long now, RadialSettings radial, bool soundFeedback, bool dryRun)
         {
             radial.EnsureValid();
             string proc = ForegroundApp.GetProcessName();
@@ -467,6 +478,7 @@ namespace EdgePad
             {
                 ClickSuppressor.FreezePointer(PointerFreezeWindowMs);
                 ClickSuppressor.Arm(LiftClickSuppressMs);
+                if (soundFeedback && SoundFx.Enabled) SoundFx.RadialOpen();
             }
 
             string openDetail = _activeMenu.ProfileName
@@ -565,7 +577,7 @@ namespace EdgePad
             return d;
         }
 
-        private static bool TryExecuteHovered(bool dryRun)
+        private static bool TryExecuteHovered(bool soundFeedback, bool dryRun)
         {
             if (_activeMenu == null || _hoverSector < 0 || _hoverSector >= _activeMenu.Sectors.Length)
                 return false;
@@ -586,7 +598,8 @@ namespace EdgePad
 
             if (!dryRun)
             {
-                ExecuteAction(target.Action);
+                bool ok = ExecuteAction(target.Action);
+                if (ok && soundFeedback && SoundFx.Enabled) SoundFx.RadialConfirm();
             }
 
             try

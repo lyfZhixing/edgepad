@@ -391,7 +391,9 @@ namespace EdgePad
             // 先把本帧触点数交给点击音判定（0 = 手已离开）。与后面要不要做手势无关：
             // 点按是系统驱动合成成鼠标点击的，只有在钩子里认出「一次真实轻点」才发声，
             // 手指一直搭在板上或纯鼠标点击都不响。空帧必须也传，否则看不到「抬手」。
-            ClickSound.OnTouchFrame(now, contacts == null ? 0 : contacts.Count);
+            int rawCount = contacts == null ? 0 : contacts.Count;
+            ClickSound.OnTouchFrame(now, rawCount);
+            if (!DryRun && rawCount > 0 && (S.SoundFeedback || ClickSound.Enabled)) SoundFx.TouchWake();
 
             // 数字小键盘模式：最高优先级拦截（高于圆盘、视频模式与边缘手势，且不受右下角 PalmGuard 与自身按键 TypingGuard 干扰）
             if (NumpadMode.On)
@@ -1535,16 +1537,24 @@ namespace EdgePad
             Fired?.Invoke(key, spec);
             if (DryRun) return;                 // 自检不回放声音
 
-            // 手势执行音回执（「声音反馈」开关，替代物理震动）：动作真的执行了就轻响一声「嗒」。
-            // 滚动（连续触发）、鼠标动作（点击音由 ClickSound 独立开关管）、拖动类不响；
-            // 600ms 节流，防止按住边缘连续调音量时「嗒嗒嗒」刷屏。
-            if (S.SoundFeedback && SoundFx.Enabled
+            // 手势执行音回执（「声音反馈」开关，替代物理震动）：动作真的执行了就轻响一声。
+            // 未设置（none/空键值）、滚动（连续高频）、鼠标动作（由 ClickSound 独立开关管）、拖动类不响；
+            // 连续步进类（音量/亮度）用轻快的 Tick（180ms 节流），离散手势用清晰的 Tap（60ms 去抖）。
+            bool hasPayload = spec.Kind != "none"
+                && ((spec.Kind != "keys" && spec.Kind != "brightness") || !string.IsNullOrEmpty(spec.Value));
+            if (S.SoundFeedback && SoundFx.Enabled && hasPayload
                 && spec.Kind != "scroll" && spec.Kind != "mouse"
-                && spec.Kind != "windowdrag" && spec.Kind != "mousedrag" && spec.Kind != "middledrag"
-                && Environment.TickCount64 - _lastFeedbackMs >= 600)
+                && spec.Kind != "windowdrag" && spec.Kind != "mousedrag" && spec.Kind != "middledrag")
             {
-                _lastFeedbackMs = Environment.TickCount64;
-                SoundFx.Tick();
+                bool continuous = IsContinuous(spec);
+                long minGap = continuous ? 180 : 60;
+                long nowFb = Environment.TickCount64;
+                if (nowFb - _lastFeedbackMs >= minGap)
+                {
+                    _lastFeedbackMs = nowFb;
+                    if (continuous) SoundFx.Tick();
+                    else SoundFx.Tap();
+                }
             }
 
             if (spec.Kind == "syslock")
