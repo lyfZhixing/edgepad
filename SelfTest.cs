@@ -942,6 +942,92 @@ namespace EdgePad
                 finally { NumpadMode.Set(false); }
             }
 
+            // 实验性：全屏绝对映射触控（PT_TOUCH 结构体布局 + 负坐标/Padding 映射 + 多指生命周期与幽灵触点兜底）
+            {
+                int szInfo = System.Runtime.InteropServices.Marshal.SizeOf(typeof(TouchInjector.POINTER_INFO));
+                int szTouch = System.Runtime.InteropServices.Marshal.SizeOf(typeof(TouchInjector.POINTER_TOUCH_INFO));
+                int szType = System.Runtime.InteropServices.Marshal.SizeOf(typeof(TouchInjector.POINTER_TYPE_INFO));
+                CheckBool(sb, "PT_TOUCH x64 结构体内存布局精确对齐（96 / 144 / 152）",
+                    () => szInfo == 96 && szTouch == 144 && szType == 152,
+                    "POINTER_INFO=" + szInfo + " POINTER_TOUCH_INFO=" + szTouch + " POINTER_TYPE_INFO=" + szType);
+
+                var negRect = new Native.RECT { Left = -1920, Top = -1080, Right = 0, Bottom = 0 };
+                double sx0, sy0, sx1, sy1, sxMid, syMid;
+                AbsoluteTouchMode.MapNormalizedToScreen(0.05, 0.05, 0.05, negRect, out sx0, out sy0);
+                AbsoluteTouchMode.MapNormalizedToScreen(0.95, 0.95, 0.05, negRect, out sx1, out sy1);
+                AbsoluteTouchMode.MapNormalizedToScreen(0.50, 0.50, 0.05, negRect, out sxMid, out syMid);
+                CheckBool(sb, "全屏触控 Padding 外延与多屏负坐标映射",
+                    () => Math.Abs(sx0 - (-1920)) < 0.5 && Math.Abs(sy0 - (-1080)) < 0.5
+                       && Math.Abs(sx1 - (-1)) < 0.5 && Math.Abs(sy1 - (-1)) < 0.5
+                       && Math.Abs(sxMid - (-960.5)) < 1.0 && Math.Abs(syMid - (-540.5)) < 1.0,
+                    "tl=(" + sx0.ToString("0.0") + "," + sy0.ToString("0.0") + ") br=(" + sx1.ToString("0.0") + "," + sy1.ToString("0.0") + ")");
+
+                var f2d = new OneEuroFilter2D(1.4, 0.008, 1.0);
+                double fx = 0, fy = 0;
+                f2d.Filter(100, 100, 0.008, out fx, out fy);
+                double jitterOutX, jitterOutY;
+                f2d.Filter(104, 100, 0.008, out jitterOutX, out jitterOutY);
+                CheckBool(sb, "OneEuroFilter 低速微抖平滑抑制",
+                    () => jitterOutX > 100.0 && jitterOutX < 102.0,
+                    "step 100->104 filtered=" + jitterOutX.ToString("0.00"));
+
+                var frames = new List<TouchInjectPoint[]>();
+                Action<TouchInjectPoint[], int> rec = (pts, cnt) => frames.Add(pts);
+                AbsoluteTouchMode.DryRunInjected += rec;
+                try
+                {
+                    var cfg = Settings.CreateDefault();
+                    cfg.AbsTouchPadding = 0.0;
+                    cfg.AbsTouchFilter = false;
+                    cfg.AbsTouchTwoFingerRightClick = false;
+                    cfg.AbsTouchTapAndDrag = false;
+                    var mon = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+
+                    AbsoluteTouchMode.Set(true, "自检", dryRun: true);
+                    long t = 10000;
+                    // 帧 1：单指落板 -> DOWN
+                    AbsoluteTouchMode.HandleSample(new List<Contact> { new Contact { Id = 1, X = 900, Y = 637, Confidence = true } }, 1, MAX_X, MAX_Y, t, cfg, true, mon);
+                    t += 10;
+                    // 帧 2：1 指移动 + 2 指落板 -> 1=UPDATE, 2=DOWN
+                    AbsoluteTouchMode.HandleSample(new List<Contact>
+                    {
+                        new Contact { Id = 1, X = 950, Y = 637, Confidence = true },
+                        new Contact { Id = 2, X = 1200, Y = 700, Confidence = true }
+                    }, 2, MAX_X, MAX_Y, t, cfg, true, mon);
+                    t += 10;
+                    // 帧 3：1 指抬起，2 指保持 -> 2=UPDATE, 1=UP
+                    AbsoluteTouchMode.HandleSample(new List<Contact>
+                    {
+                        new Contact { Id = 2, X = 1210, Y = 710, Confidence = true }
+                    }, 1, MAX_X, MAX_Y, t, cfg, true, mon);
+                    // 看门狗超时（>400ms 无新帧）-> 2 指自动补发 UP | CANCELED
+                    AbsoluteTouchMode.Tick(t + 500, cfg, true);
+
+                    bool f1Ok = frames.Count >= 4 && frames[0].Length == 1
+                        && (frames[0][0].Flags & TouchInjector.POINTER_FLAG_DOWN) != 0;
+                    bool f2Ok = frames.Count >= 4 && frames[1].Length == 2
+                        && (frames[1][0].Flags & TouchInjector.POINTER_FLAG_UPDATE) != 0
+                        && (frames[1][1].Flags & TouchInjector.POINTER_FLAG_DOWN) != 0;
+                    bool f3Ok = frames.Count >= 4 && frames[2].Length == 2
+                        && (frames[2][0].Flags & TouchInjector.POINTER_FLAG_UPDATE) != 0
+                        && (frames[2][1].Flags & TouchInjector.POINTER_FLAG_UP) != 0
+                        && (frames[2][1].Flags & TouchInjector.POINTER_FLAG_INCONTACT) == 0;
+                    bool f4Ok = frames.Count >= 4 && frames[3].Length == 1
+                        && (frames[3][0].Flags & (TouchInjector.POINTER_FLAG_UP | TouchInjector.POINTER_FLAG_CANCELED))
+                           == (TouchInjector.POINTER_FLAG_UP | TouchInjector.POINTER_FLAG_CANCELED)
+                        && AbsoluteTouchMode.ActiveContactCount == 0;
+
+                    CheckBool(sb, "全屏触控多指状态机与超时幽灵触点自动取消（UP|CANCELED）",
+                        () => f1Ok && f2Ok && f3Ok && f4Ok,
+                        "frames=" + frames.Count + " f1=" + f1Ok + " f2=" + f2Ok + " f3=" + f3Ok + " f4=" + f4Ok);
+                }
+                finally
+                {
+                    AbsoluteTouchMode.DryRunInjected -= rec;
+                    AbsoluteTouchMode.Set(false, "自检结束", dryRun: true);
+                }
+            }
+
             // BU7 浏览器窗口标题识别站点（B站 [ / ] 切集、YouTube Shift+N/P、腾讯视频识别）
             CheckBool(sb, "浏览器站点标题识别与 B 站切集键",
                 () =>

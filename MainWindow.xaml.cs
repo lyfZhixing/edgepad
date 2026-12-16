@@ -54,10 +54,14 @@ namespace EdgePad
         private bool _trayTipShown;
         private const int WM_HOTKEY = 0x0312;
         private const int HOTKEY_NUMPAD = 0xE101;
+        private const int HOTKEY_ABSTOUCH = 0xE102;
         private const uint MOD_ALT = 0x0001;
+        private const uint MOD_CONTROL = 0x0002;
         private const uint MOD_NOREPEAT = 0x4000;
         private const uint VK_N = 0x4E;
+        private const uint VK_T = 0x54;
         private bool _numpadHotkeyRegistered;
+        private bool _absTouchHotkeyRegistered;
         private IntPtr _mainHwnd;
 
         private readonly Action<List<Contact>, int, int, int> _onTouchpadFrame;
@@ -99,6 +103,11 @@ namespace EdgePad
             NumpadMode.Changed += OnNumpadModeChanged;
             NumpadMode.StateUpdated += OnNumpadStateUpdated;
             NumpadMode.KeyCommitted += OnNumpadKeyCommitted;
+            AbsoluteTouchMode.Changed += OnAbsTouchModeChanged;
+            AbsoluteTouchMode.VisualUpdated += OnAbsTouchVisualUpdated;
+            AbsoluteTouchMode.ActionFeedback += OnAbsTouchFeedback;
+            TouchInjector.Log += LogTrace;
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnSessionSwitch;
             RadialMenuMode.Changed += OnRadialModeChanged;
             RadialMenuMode.StateUpdated += OnRadialStateUpdated;
             RadialMenuMode.ActionExecuted += OnRadialActionExecuted;
@@ -110,6 +119,7 @@ namespace EdgePad
             NavRadial.Click += (s, e) => SetTab("radial");
             NavVideo.Click += (s, e) => SetTab("video");
             NavNumpad.Click += (s, e) => SetTab("numpad");
+            NavAbsTouch.Click += (s, e) => SetTab("abstouch");
             NavPrefs.Click += (s, e) => SetTab("prefs");
             NavSync.Click += (s, e) => SetTab("sync");
 
@@ -133,6 +143,11 @@ namespace EdgePad
             {
                 e.Handled = true;
                 NumpadMode.Toggle("导航栏快捷切换");
+            };
+            BtnDotAbsTouch.PreviewMouseLeftButtonDown += (s, e) =>
+            {
+                e.Handled = true;
+                AbsoluteTouchMode.Toggle("导航栏快捷切换");
             };
 
             CmbRadialProfile.SelectionChanged += (s, e) =>
@@ -207,6 +222,7 @@ namespace EdgePad
             TabTap.Click += (s, e) => SetTab("tap");
             SetTab(_engine.S.LastTab == "radial" ? "radial"
                  : _engine.S.LastTab == "numpad" ? "numpad"
+                 : _engine.S.LastTab == "abstouch" ? "abstouch"
                  : _engine.S.LastTab == "video" ? "video"
                  : _engine.S.LastTab == "pad" ? "pad"
                  : _engine.S.LastTab == "prefs" ? "prefs"
@@ -291,6 +307,7 @@ namespace EdgePad
             _hwnd = HwndSource.FromHwnd(helper.Handle);
             if (_hwnd != null) _hwnd.AddHook(WndProc);
             SyncNumpadHotkey();
+            SyncAbsTouchHotkey();
 
             int dark = 1;
             Native.DwmSetWindowAttribute(helper.Handle, 20, ref dark, 4);
@@ -398,6 +415,13 @@ namespace EdgePad
             if (msg == WM_HOTKEY && w.ToInt32() == HOTKEY_NUMPAD)
             {
                 NumpadMode.Toggle("Alt+N 快捷键");
+                handled = true;
+                return IntPtr.Zero;
+            }
+
+            if (msg == WM_HOTKEY && w.ToInt32() == HOTKEY_ABSTOUCH)
+            {
+                AbsoluteTouchMode.Toggle("Ctrl+Alt+T 快捷键");
                 handled = true;
                 return IntPtr.Zero;
             }
@@ -566,6 +590,7 @@ namespace EdgePad
             _tray.AutoUpdateToggled += OnAutoUpdateToggled;
             _tray.VideoModeClicked += () => VideoMode.Toggle();
             _tray.NumpadModeClicked += () => NumpadMode.Toggle("托盘菜单");
+            _tray.AbsTouchModeClicked += () => AbsoluteTouchMode.Toggle("托盘菜单");
             _tray.HudClicked += () => { ChkHud.IsChecked = !_engine.S.HudVisible; };
             _tray.SoundClicked += () => { ChkSound.IsChecked = !_engine.S.SoundFeedback; };
             _tray.EnabledToggled += () =>
@@ -579,6 +604,7 @@ namespace EdgePad
             UpdateTrayState();
             _tray.SetVideoMode(VideoMode.On);
             _tray.SetNumpadMode(NumpadMode.On);
+            _tray.SetAbsTouchMode(AbsoluteTouchMode.On);
         }
 
         private void SyncNumpadHotkey()
@@ -596,6 +622,73 @@ namespace EdgePad
                 _numpadHotkeyRegistered = false;
                 LogTrace("已注销数字小键盘全局热键 Alt+N");
             }
+        }
+
+        private void SyncAbsTouchHotkey()
+        {
+            if (_mainHwnd == IntPtr.Zero) return;
+            bool want = _engine.S.AbsTouchHotkey;
+            if (want && !_absTouchHotkeyRegistered)
+            {
+                _absTouchHotkeyRegistered = Native.RegisterHotKey(_mainHwnd, HOTKEY_ABSTOUCH, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_T);
+                LogTrace(_absTouchHotkeyRegistered ? "已注册全屏触控全局热键 Ctrl+Alt+T" : "全局热键 Ctrl+Alt+T 注册失败（可能被其他程序占用）");
+            }
+            else if (!want && _absTouchHotkeyRegistered)
+            {
+                Native.UnregisterHotKey(_mainHwnd, HOTKEY_ABSTOUCH);
+                _absTouchHotkeyRegistered = false;
+                LogTrace("已注销全屏触控全局热键 Ctrl+Alt+T");
+            }
+        }
+
+        private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock
+                || e.Reason == Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect
+                || e.Reason == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect)
+            {
+                if (AbsoluteTouchMode.On) AbsoluteTouchMode.Set(false, "系统锁屏自动退出");
+            }
+        }
+
+        private void OnAbsTouchModeChanged(bool on, string reason)
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => OnAbsTouchModeChanged(on, reason)));
+                return;
+            }
+
+            if (_tray != null) _tray.SetAbsTouchMode(on);
+            TxtAbsTouchMode.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            AbsoluteTouchOverlay.Sync(on && _engine.S.AbsTouchOverlay);
+            SyncModeTabDots();
+
+            string targetDesc = _engine.S.AbsTouchTarget == "window" ? "当前活动窗口"
+                              : _engine.S.AbsTouchTarget == "primary" ? "主屏幕" : "当前屏幕";
+            string detail = on
+                ? "映射目标：" + targetDesc + " · 纯触屏语义（单指滑屏/长按右键/双指缩放）· Ctrl+Alt+T 随时退出"
+                : (string.IsNullOrEmpty(reason) ? "触控板已恢复正常光标与日常手势" : reason + "，触控板已恢复正常");
+            Toast.Show(on ? "全屏触控（实验）已开启" : "全屏触控（实验）已关闭", detail);
+            OnNotify(on ? "全屏触控（实验）：开（Ctrl+Alt+T 随时退出）" : "全屏触控（实验）：关");
+            if (_tab == "abstouch") BuildBindings();
+        }
+
+        private void OnAbsTouchVisualUpdated(AbsTouchVisualFrame frame)
+        {
+            if (frame == null || !_engine.S.AbsTouchOverlay) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => OnAbsTouchVisualUpdated(frame)));
+                return;
+            }
+            AbsoluteTouchOverlay.UpdateFrame(frame);
+        }
+
+        private void OnAbsTouchFeedback(string msg)
+        {
+            if (string.IsNullOrEmpty(msg)) return;
+            LogTrace("全屏触控：" + msg);
         }
 
         private void OnNumpadModeChanged(bool on, string reason)
@@ -817,6 +910,23 @@ namespace EdgePad
             try { NumpadMode.KeyCommitted -= OnNumpadKeyCommitted; } catch { }
             try { NumpadMode.Set(false); } catch { }
             try { NumpadOverlay.HideOverlay(); } catch { }
+            try { Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch; } catch { }
+            try { AbsoluteTouchMode.Changed -= OnAbsTouchModeChanged; } catch { }
+            try { AbsoluteTouchMode.VisualUpdated -= OnAbsTouchVisualUpdated; } catch { }
+            try { AbsoluteTouchMode.ActionFeedback -= OnAbsTouchFeedback; } catch { }
+            try { TouchInjector.Log -= LogTrace; } catch { }
+            try { AbsoluteTouchMode.Set(false, "程序退出"); } catch { }
+            try { AbsoluteTouchOverlay.CloseOverlay(); } catch { }
+            try { TouchInjector.Shutdown(); } catch { }
+            try
+            {
+                if (_absTouchHotkeyRegistered && _mainHwnd != IntPtr.Zero)
+                {
+                    Native.UnregisterHotKey(_mainHwnd, HOTKEY_ABSTOUCH);
+                    _absTouchHotkeyRegistered = false;
+                }
+            }
+            catch { }
             try { RadialMenuMode.Changed -= OnRadialModeChanged; } catch { }
             try { RadialMenuMode.StateUpdated -= OnRadialStateUpdated; } catch { }
             try { RadialMenuMode.ActionExecuted -= OnRadialActionExecuted; } catch { }
@@ -1278,6 +1388,7 @@ namespace EdgePad
             Pad.VideoBand = _engine.S.VideoBand;
             Pad.VideoImmersive = _engine.S.VideoImmersive;
             SyncNumpadHotkey();
+            SyncAbsTouchHotkey();
             Pad.PalmOn = _engine.S.PalmGuard;
             Pad.PalmX0 = _engine.S.PalmX0;
             Pad.PalmY0 = _engine.S.PalmY0;
@@ -1434,6 +1545,7 @@ namespace EdgePad
         {
             _tab = tab == "radial" ? "radial"
                  : tab == "numpad" ? "numpad"
+                 : tab == "abstouch" ? "abstouch"
                  : tab == "video" ? "video"
                  : tab == "pad" ? "pad"
                  : tab == "prefs" ? "prefs"
@@ -1447,11 +1559,12 @@ namespace EdgePad
             NavRadial.Tag = _tab == "radial" ? "active" : null;
             NavVideo.Tag = _tab == "video" ? "active" : null;
             NavNumpad.Tag = _tab == "numpad" ? "active" : null;
+            NavAbsTouch.Tag = _tab == "abstouch" ? "active" : null;
             NavPrefs.Tag = _tab == "prefs" ? "active" : null;
             NavSync.Tag = _tab == "sync" ? "active" : null;
 
             // 中间上下文舞台切换
-            bool showPad = _tab == "edge" || _tab == "tap" || _tab == "pad" || _tab == "video" || _tab == "numpad";
+            bool showPad = _tab == "edge" || _tab == "tap" || _tab == "pad" || _tab == "video" || _tab == "numpad" || _tab == "abstouch";
             StagePad.Visibility = showPad ? Visibility.Visible : Visibility.Collapsed;
             StageRadial.Visibility = _tab == "radial" ? Visibility.Visible : Visibility.Collapsed;
             StagePrefs.Visibility = _tab == "prefs" ? Visibility.Visible : Visibility.Collapsed;
@@ -1459,6 +1572,7 @@ namespace EdgePad
 
             if (_tab == "video") TxtStageTitle.Text = "9 分区观影触控板视图";
             else if (_tab == "numpad") TxtStageTitle.Text = "5×4 触控板数字小键盘预览";
+            else if (_tab == "abstouch") TxtStageTitle.Text = "全屏绝对映射触控（实验性）";
             else if (_tab == "pad") TxtStageTitle.Text = "全板多指与轨迹画布";
             else TxtStageTitle.Text = "触控板交互画布";
             PadLegend.Visibility = (_tab == "edge" || _tab == "tap" || _tab == "video") ? Visibility.Visible : Visibility.Collapsed;
@@ -1494,6 +1608,9 @@ namespace EdgePad
             else if (_tab == "numpad")
                 TxtHint.Text = "纯软件 5×4 触控板数字小键盘：落指在悬浮窗瞄准、抬指上屏、滑偏可修正、滑出外圈留白取消。\n"
                              + "单指期间自动冻结光标不干扰外接鼠标，双指滚动原生放行，三指轻拍 / 顶边横划 / Alt+N 随时退出。";
+            else if (_tab == "abstouch")
+                TxtHint.Text = "实验性纯电容触屏模式（PT_TOUCH）：将整个屏幕或当前活动窗口 1:1 绝对映射到触控板，落指即屏幕按下。\n"
+                             + "支持单指惯性滚屏、长按右键、双指捏合缩放与多指并发触控；按 Ctrl+Alt+T 可随时一键开关/逃生。";
             else if (_tab == "radial")
                 TxtHint.Text = "点击中间圆盘任意扇区即可在右侧查看与编辑；留空扇区自动继承「通用」配置对应方向。\n"
                              + "单指长按底边缘中段呼出圆盘（第二指落板零等待秒开），外推展开二级弧，松手执行。";
@@ -1526,6 +1643,12 @@ namespace EdgePad
             if (_tab == "numpad")
             {
                 BuildNumpadPanel(textBrush, subBrush, dimBrush, accentBrush);
+                return;
+            }
+
+            if (_tab == "abstouch")
+            {
+                BuildAbsTouchPanel(textBrush, subBrush, dimBrush, accentBrush);
                 return;
             }
 
@@ -2215,6 +2338,7 @@ namespace EdgePad
             {
                 _engine.S.NumpadHotkey = v;
                 SyncNumpadHotkey();
+            SyncAbsTouchHotkey();
             });
             addChk("回归物理键盘连续打字时自动退出（防遗忘）", _engine.S.NumpadTypingExit, v => _engine.S.NumpadTypingExit = v);
             addChk("30 秒无操作自动降低悬浮窗透明度", _engine.S.NumpadAutoDim, v => _engine.S.NumpadAutoDim = v);
@@ -2255,6 +2379,204 @@ namespace EdgePad
                 };
                 var sp = new StackPanel();
                 sp.Children.Add(new TextBlock { Text = r.Title, Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.SemiBold });
+                sp.Children.Add(new TextBlock { Text = r.Desc, Foreground = subBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+                item.Child = sp;
+                BindingsPanel.Children.Add(item);
+            }
+        }
+
+        private void BuildAbsTouchPanel(Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            var cardBg = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x24));
+            var cardBd = new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3F));
+
+            // 1. 实验模式总开关卡片
+            var toggleCard = new Border
+            {
+                Background = AbsoluteTouchMode.On ? new SolidColorBrush(Color.FromRgb(0x10, 0x28, 0x24)) : cardBg,
+                BorderBrush = AbsoluteTouchMode.On ? new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)) : cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var toggleDock = new DockPanel();
+            var swMode = new CheckBox
+            {
+                Style = (Style)FindResource("Switch"),
+                IsChecked = AbsoluteTouchMode.On,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            swMode.Checked += (s, e) => AbsoluteTouchMode.Set(true, "主界面开关");
+            swMode.Unchecked += (s, e) => AbsoluteTouchMode.Set(false, "主界面开关");
+            DockPanel.SetDock(swMode, Dock.Right);
+            toggleDock.Children.Add(swMode);
+
+            var toggleInfo = new StackPanel();
+            toggleInfo.Children.Add(new TextBlock
+            {
+                Text = AbsoluteTouchMode.On ? "全屏绝对映射触控（实验）· 已开启" : "全屏绝对映射触控（实验）· 未开启",
+                Foreground = AbsoluteTouchMode.On ? new SolidColorBrush(Color.FromRgb(0x6E, 0xE7, 0xB7)) : textBrush,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold
+            });
+            toggleInfo.Children.Add(new TextBlock
+            {
+                Text = "基于 Win32 PT_TOUCH 虚拟触屏 · 按 Ctrl+Alt+T、托盘菜单或手势可随时开关",
+                Foreground = dimBrush,
+                FontSize = 11,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            toggleDock.Children.Add(toggleInfo);
+            toggleCard.Child = toggleDock;
+            BindingsPanel.Children.Add(toggleCard);
+
+            // 2. 映射区域与精度补偿参数卡片
+            var cfgCard = new Border
+            {
+                Background = cardBg,
+                BorderBrush = cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var cfgStack = new StackPanel();
+
+            cfgStack.Children.Add(new TextBlock
+            {
+                Text = "映射目标区域（切换为「当前活动窗口」可显著放大按钮命中面积）",
+                Foreground = subBrush,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+
+            var targetBar = new System.Windows.Controls.Primitives.UniformGrid
+            {
+                Columns = 3,
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var targets = new (string Id, string Label)[]
+            {
+                ("monitor", "当前屏幕"),
+                ("window", "活动窗口"),
+                ("primary", "主屏幕")
+            };
+            string curTarget = string.IsNullOrEmpty(_engine.S.AbsTouchTarget) ? "monitor" : _engine.S.AbsTouchTarget;
+            foreach (var t in targets)
+            {
+                bool sel = string.Equals(curTarget, t.Id, StringComparison.OrdinalIgnoreCase);
+                var btn = new Button
+                {
+                    Content = t.Label,
+                    Padding = new Thickness(6, 5, 6, 5),
+                    Margin = new Thickness(2, 0, 2, 0),
+                    FontSize = 11.5,
+                    Background = sel ? new SolidColorBrush(Color.FromRgb(0x16, 0x33, 0x2E)) : new SolidColorBrush(Color.FromRgb(0x12, 0x14, 0x1E)),
+                    BorderBrush = sel ? new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)) : cardBd,
+                    BorderThickness = new Thickness(1),
+                    Foreground = sel ? new SolidColorBrush(Color.FromRgb(0x6E, 0xE7, 0xB7)) : subBrush,
+                    Cursor = System.Windows.Input.Cursors.Hand
+                };
+                string tid = t.Id;
+                btn.Click += (s, e) =>
+                {
+                    _engine.S.AbsTouchTarget = tid;
+                    _engine.S.Save();
+                    BuildBindings();
+                };
+                targetBar.Children.Add(btn);
+            }
+            cfgStack.Children.Add(targetBar);
+
+            int padPct = (int)Math.Round(_engine.S.AbsTouchPadding * 100);
+            var padHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var padValTb = new TextBlock { Text = padPct + "%", Foreground = accentBrush, FontSize = 11.5, FontWeight = FontWeights.SemiBold };
+            DockPanel.SetDock(padValTb, Dock.Right);
+            padHeader.Children.Add(padValTb);
+            padHeader.Children.Add(new TextBlock { Text = "边缘安全外延 Padding（更易触达任务栏与关闭按钮）", Foreground = subBrush, FontSize = 11.5 });
+            cfgStack.Children.Add(padHeader);
+
+            var padSlider = new Slider
+            {
+                Minimum = 0,
+                Maximum = 10,
+                TickFrequency = 1,
+                IsSnapToTickEnabled = true,
+                Value = Math.Max(0, Math.Min(10, padPct)),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            padSlider.ValueChanged += (s, e) =>
+            {
+                int v = (int)Math.Round(padSlider.Value);
+                padValTb.Text = v + "%";
+                _engine.S.AbsTouchPadding = v / 100.0;
+                _engine.S.Save();
+            };
+            cfgStack.Children.Add(padSlider);
+
+            Action<string, bool, Action<bool>> addChk = (label, initial, onToggle) =>
+            {
+                var chk = new CheckBox
+                {
+                    Content = label,
+                    IsChecked = initial,
+                    Foreground = textBrush,
+                    FontSize = 11.5,
+                    Margin = new Thickness(0, 0, 0, 7)
+                };
+                chk.Checked += (s, e) => { onToggle(true); _engine.S.Save(); };
+                chk.Unchecked += (s, e) => { onToggle(false); _engine.S.Save(); };
+                cfgStack.Children.Add(chk);
+            };
+
+            addChk("One Euro Filter 自适应防抖（低速稳、高速跟手）", _engine.S.AbsTouchFilter, v => _engine.S.AbsTouchFilter = v);
+            addChk("透明光斑与 250ms 轨迹拖尾（关闭则改用系统自带触控圆点）", _engine.S.AbsTouchOverlay, v =>
+            {
+                _engine.S.AbsTouchOverlay = v;
+                AbsoluteTouchOverlay.Sync(AbsoluteTouchMode.On && v);
+            });
+            addChk("双指轻点快捷右键（适合桌面高频右键场景）", _engine.S.AbsTouchTwoFingerRightClick, v => _engine.S.AbsTouchTwoFingerRightClick = v);
+            addChk("单指双击按住框选拖拽（Tap-and-Drag，用于框选文字与图标）", _engine.S.AbsTouchTapAndDrag, v => _engine.S.AbsTouchTapAndDrag = v);
+            addChk("全局一键开关 / 紧急逃生热键 Ctrl+Alt+T", _engine.S.AbsTouchHotkey, v =>
+            {
+                _engine.S.AbsTouchHotkey = v;
+                SyncAbsTouchHotkey();
+            });
+
+            cfgCard.Child = cfgStack;
+            BindingsPanel.Children.Add(cfgCard);
+
+            // 3. 交互说明与已知限制卡片
+            BindingsPanel.Children.Add(new TextBlock
+            {
+                Text = "纯触屏手势与注意事项",
+                Foreground = dimBrush,
+                FontSize = 11,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(4, 2, 0, 6)
+            });
+
+            var rows = new (string Title, string Desc)[]
+            {
+                ("纯电容触屏语义", "单指轻点=左键、单指滑动=惯性滚屏/拖拽、长按=原生右键、双指捏合=缩放旋转、多指并发=独立多点触控"),
+                ("外接鼠标自动放行", "触控板操作期间自动屏蔽原生光标与系统滚轮；随时移动外接物理鼠标即可无缝接管，互不干扰"),
+                ("已知硬件与系统边界", "无隔空悬停预瞄与 Hover 态；重度多指建议在 Windows 触控板设置中关闭冲突的三/四指手势；操作管理员窗口需以管理员运行 EdgePad")
+            };
+
+            foreach (var r in rows)
+            {
+                var item = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(0x13, 0x15, 0x20)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x22, 0x25, 0x36)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(10, 7, 10, 7),
+                    Margin = new Thickness(0, 0, 0, 6)
+                };
+                var sp = new StackPanel();
+                sp.Children.Add(new TextBlock { Text = r.Title, Foreground = new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)), FontSize = 11.5, FontWeight = FontWeights.SemiBold });
                 sp.Children.Add(new TextBlock { Text = r.Desc, Foreground = subBrush, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
                 item.Child = sp;
                 BindingsPanel.Children.Add(item);
@@ -2783,6 +3105,8 @@ namespace EdgePad
                 DotTabVideo.Fill = VideoMode.On ? new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)) : offBrush;
             if (DotTabNumpad != null)
                 DotTabNumpad.Fill = NumpadMode.On ? new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)) : offBrush;
+            if (DotTabAbsTouch != null)
+                DotTabAbsTouch.Fill = AbsoluteTouchMode.On ? new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)) : offBrush;
             if (DotTabRadial != null)
             {
                 bool radialEnabled = _engine.S != null && _engine.S.Radial != null && _engine.S.Radial.Enabled;

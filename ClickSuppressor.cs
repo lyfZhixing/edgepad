@@ -28,8 +28,17 @@ namespace EdgePad
         private const int WM_RBUTTONUP = 0x0205;
         private const int WM_RBUTTONDBLCLK = 0x0206;
         private const int WM_MBUTTONDOWN = 0x0207;
+        private const int WM_MBUTTONUP = 0x0208;
+        private const int WM_MBUTTONDBLCLK = 0x0209;
+        private const int WM_MOUSEWHEEL = 0x020A;
         private const int WM_XBUTTONDOWN = 0x020B;
+        private const int WM_MOUSEHWHEEL = 0x020E;
         private const uint WM_QUIT = 0x0012;
+
+        private const int LLMHF_INJECTED = 0x00000001;
+        private const int LLMHF_LOWER_IL_INJECTED = 0x00000002;
+        private const ulong MI_WP_SIGNATURE = 0xFF515700UL;
+        private const ulong MI_WP_SIGNATURE_MASK = 0xFFFFFF00UL;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MSLLHOOKSTRUCT
@@ -87,6 +96,8 @@ namespace EdgePad
         private static int _threadId;
         private static long _suppressUntilMs;
         private static long _freezeUntilMs;
+        private static long _absTouchFreezeUntilMs;
+        private static long _externalMouseUntilMs;
         private static int _swallowed;
         private static long _installMs = -1;
         private static long _startAt = -1;
@@ -199,6 +210,29 @@ namespace EdgePad
             Volatile.Write(ref _freezeUntilMs, 0L);
         }
 
+        /// <summary>
+        /// 全屏绝对触控模式专用拦截窗口：
+        /// 吞掉精密触控板原生合成的光标移动、点击与纵横滚轮，同时放行：
+        /// 1. 由 PT_TOUCH 注入提升（promote）而来的鼠标事件（LLMHF_INJECTED 或 MI_WP_SIGNATURE）；
+        /// 2. 外接实体物理鼠标（通过 RAWMOUSE 识别）。
+        /// </summary>
+        public static void FreezeForAbsoluteTouch(int ms)
+        {
+            EnsureInstalled();
+            Volatile.Write(ref _absTouchFreezeUntilMs, Environment.TickCount64 + Math.Max(0, ms));
+        }
+
+        public static void DisarmAbsoluteTouch()
+        {
+            Volatile.Write(ref _absTouchFreezeUntilMs, 0L);
+        }
+
+        /// <summary>收到外接物理鼠标 RAWMOUSE 报文时调用，临时放行鼠标钩子避免误伤外接鼠标。</summary>
+        public static void NotifyExternalMouse(long nowMs)
+        {
+            Volatile.Write(ref _externalMouseUntilMs, nowMs + 160);
+        }
+
         private static void Raise(string s)
         {
             var h = Log;
@@ -211,6 +245,28 @@ namespace EdgePad
             {
                 int msg = wParam.ToInt32();
                 long now = Environment.TickCount64;
+
+                // 全屏绝对触控模式拦截：吞掉原生触控板鼠标与滚轮，放行 PT_TOUCH 提升事件与外接实体鼠标
+                if (now <= Volatile.Read(ref _absTouchFreezeUntilMs)
+                    && now > Volatile.Read(ref _externalMouseUntilMs))
+                {
+                    if (msg == WM_MOUSEMOVE
+                        || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK
+                        || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK
+                        || msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_MBUTTONDBLCLK
+                        || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
+                    {
+                        var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                        bool injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
+                        bool fromTouch = (((ulong)info.dwExtraInfo.ToInt64()) & MI_WP_SIGNATURE_MASK) == MI_WP_SIGNATURE;
+                        if (!injected && !fromTouch)
+                        {
+                            _swallowed++;
+                            return new IntPtr(1);
+                        }
+                    }
+                }
+
                 if (msg == WM_MOUSEMOVE)
                 {
                     if (now <= Volatile.Read(ref _freezeUntilMs))

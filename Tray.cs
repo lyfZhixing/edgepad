@@ -12,6 +12,7 @@ namespace EdgePad
         private readonly WF.ToolStripMenuItem _enabled;
         private readonly WF.ToolStripMenuItem _video;
         private readonly WF.ToolStripMenuItem _numpad;
+        private readonly WF.ToolStripMenuItem _absTouch;
         private readonly WF.ToolStripMenuItem _mini;
         private readonly WF.ToolStripMenuItem _update;
         private readonly WF.ToolStripMenuItem _autoUpdate;
@@ -26,6 +27,7 @@ namespace EdgePad
         public event Action AutoUpdateToggled;
         public event Action VideoModeClicked;
         public event Action NumpadModeClicked;
+        public event Action AbsTouchModeClicked;
         public event Action HudClicked;
         public event Action SoundClicked;
         public event Action EnabledToggled;
@@ -63,6 +65,11 @@ namespace EdgePad
                 Checked = false,
                 CheckOnClick = false
             };
+            _absTouch = new WF.ToolStripMenuItem("全屏触控·实验 (Ctrl+Alt+T)", null, (s, e) => { var h = AbsTouchModeClicked; if (h != null) h(); })
+            {
+                Checked = false,
+                CheckOnClick = false
+            };
             _update = new WF.ToolStripMenuItem("检查更新…", null, (s, e) => { var h = UpdateClicked; if (h != null) h(); });
             _autoUpdate = new WF.ToolStripMenuItem("自动检查更新", null, (s, e) => { var h = AutoUpdateToggled; if (h != null) h(); })
             {
@@ -80,6 +87,7 @@ namespace EdgePad
             menu.Items.Add(_enabled);
             menu.Items.Add(_video);
             menu.Items.Add(_numpad);
+            menu.Items.Add(_absTouch);
             menu.Items.Add(_sound);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(new WF.ToolStripMenuItem("退出 EdgePad", null, (s, e) => { var h = ExitClicked; if (h != null) h(); }));
@@ -131,6 +139,7 @@ namespace EdgePad
 
         private bool _videoOn;
         private bool _numpadOn;
+        private bool _absTouchOn;
         private BatteryInfo _lastBattery;
 
         public void SetVideoMode(bool on)
@@ -157,6 +166,13 @@ namespace EdgePad
                 }
             }
             catch { }
+            RefreshTrayText();
+        }
+
+        public void SetAbsTouchMode(bool on)
+        {
+            _absTouchOn = on;
+            try { _absTouch.Checked = on; } catch { }
             RefreshTrayText();
         }
 
@@ -203,7 +219,9 @@ namespace EdgePad
             try
             {
                 string text;
-                if (_numpadOn)
+                if (_absTouchOn)
+                    text = "EdgePad · 全屏触控（实验）已开启（Ctrl+Alt+T 退出）";
+                else if (_numpadOn)
                     text = "EdgePad · 数字小键盘已开启（Alt+N 退出）";
                 else if (_videoOn)
                     text = "EdgePad · 视频模式已开启";

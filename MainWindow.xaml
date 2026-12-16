@@ -173,6 +173,24 @@
                   </StackPanel>
                 </DockPanel>
               </Button>
+              <Button x:Name="NavAbsTouch" Style="{StaticResource NavButton}" Margin="0,0,0,3">
+                <DockPanel LastChildFill="True">
+                  <Border x:Name="BtnDotAbsTouch" DockPanel.Dock="Right" Background="Transparent" Padding="6,4"
+                          Cursor="Hand" ToolTip="点击快速开/关全屏触控（实验）" VerticalAlignment="Center">
+                    <Ellipse x:Name="DotTabAbsTouch" Width="7.5" Height="7.5" Fill="#3A3F58"/>
+                  </Border>
+                  <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                    <Path Data="M2,3 H16 V13 H2 Z M6,16 H12 M9,6 A2.2,2.2 0 1,1 8.99,6 Z"
+                          Width="15" Height="15" Stretch="Uniform"
+                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                          StrokeThickness="1.4" Margin="0,0,9,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="全屏触控" VerticalAlignment="Center"/>
+                    <Border Background="#2A2048" CornerRadius="4" Padding="4,1" Margin="6,0,0,0" VerticalAlignment="Center">
+                      <TextBlock Text="实验" FontSize="9" Foreground="#C4B5FD"/>
+                    </Border>
+                  </StackPanel>
+                </DockPanel>
+              </Button>
 
               <!-- 分组：偏好与同步 -->
               <TextBlock Text="偏好与同步" FontSize="10.5" FontWeight="SemiBold" Foreground="#666B85" Margin="10,16,0,6"/>
@@ -468,6 +486,9 @@
           <TextBlock x:Name="TxtRadialMode" Text="● 圆盘菜单" Foreground="#A78BFA" FontSize="11"
                      VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"
                      ToolTip="底边缘长按双指圆盘菜单已激活"/>
+          <TextBlock x:Name="TxtAbsTouchMode" Text="● 全屏触控·实验" Foreground="#34D399" FontSize="11"
+                     VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"
+                     ToolTip="全屏绝对映射触控（PT_TOUCH）已激活 · Ctrl+Alt+T 随时退出"/>
           <TextBlock x:Name="TxtNumpadMode" Text="● 数字小键盘" Foreground="#38BDF8" FontSize="11"
                      VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"
                      ToolTip="5×4 触控板数字小键盘已激活 · 三指轻拍或 Alt+N 随时退出"/>

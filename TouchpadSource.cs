@@ -11,6 +11,7 @@ namespace EdgePad
         public int Id;
         public double X;
         public double Y;
+        public bool Confidence = true;
     }
 
     internal struct FingerSlot
@@ -151,6 +152,7 @@ namespace EdgePad
                     {
                         _pending[j].X = s.X;
                         _pending[j].Y = s.Y;
+                        _pending[j].Confidence = s.Confidence;
                         updated = true;
                         break;
                     }
@@ -161,6 +163,7 @@ namespace EdgePad
                     dst.Id = s.Id;
                     dst.X = s.X;
                     dst.Y = s.Y;
+                    dst.Confidence = s.Confidence;
                     _pending.Add(dst);
                 }
             }
@@ -177,6 +180,7 @@ namespace EdgePad
                 dst.Id = src[i].Id;
                 dst.X = src[i].X;
                 dst.Y = src[i].Y;
+                dst.Confidence = src[i].Confidence;
                 _out.Add(dst);
             }
         }
@@ -197,6 +201,7 @@ namespace EdgePad
             public ushort ContactCountLc;
             public bool HasScanTime;
             public ushort ScanTimeLc;
+            public bool SawConfidence;
             public bool HybridLogged;
             public readonly ContactFrameAssembler Assembler = new ContactFrameAssembler();
         }
@@ -446,8 +451,8 @@ namespace EdgePad
 
         public bool Register(IntPtr hwnd)
         {
-            // 0x0D/0x05 触控板；0x01/0x06 键盘（只用来判断“正在打字”，不读取按键内容）
-            var rid = new Native.RAWINPUTDEVICE[2];
+            // 0x0D/0x05 触控板；0x01/0x06 键盘（打字防误触）；0x01/0x02 鼠标（用于在全屏触控模式下识别并放行外接物理鼠标）
+            var rid = new Native.RAWINPUTDEVICE[3];
             rid[0].usUsagePage = 0x0D;
             rid[0].usUsage = 0x05;
             rid[0].dwFlags = 0x00000100;   // RIDEV_INPUTSINK
@@ -458,7 +463,12 @@ namespace EdgePad
             rid[1].dwFlags = 0x00000100;
             rid[1].hwndTarget = hwnd;
 
-            return Native.RegisterRawInputDevices(rid, 2, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE)));
+            rid[2].usUsagePage = 0x01;
+            rid[2].usUsage = 0x02;
+            rid[2].dwFlags = 0x00000100;
+            rid[2].hwndTarget = hwnd;
+
+            return Native.RegisterRawInputDevices(rid, 3, (uint)Marshal.SizeOf(typeof(Native.RAWINPUTDEVICE)));
         }
 
         /// <summary>
@@ -506,6 +516,13 @@ namespace EdgePad
 
             if (Native.GetRawInputData(lParam, 0x10000003, buf, ref size, hdrSz) != size) return 0;
             var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
+            if (hdr.dwType == 0)
+            {
+                // RIM_TYPEMOUSE：仅在全屏触控开启时识别外接物理鼠标（非零硬件句柄）并放行
+                if (AbsoluteTouchMode.On && hdr.hDevice != IntPtr.Zero)
+                    ClickSuppressor.NotifyExternalMouse(Environment.TickCount64);
+                return 0;
+            }
             if (hdr.dwType == 1)
             {
                 if (IsPhysicalKeyboardInput(hdr.hDevice)) isKeyboard = true;
@@ -559,8 +576,15 @@ namespace EdgePad
                     ushort lc = slot.LinkCollection;
                     uint ulen = 16;
                     bool tip = false;
+                    bool conf = false;
                     if (Native.HidP_GetUsages(0, 0x0D, lc, _usages, ref ulen, dev.Pp, data, (uint)len) == Native.HIDP_STATUS_SUCCESS)
-                        for (uint i = 0; i < ulen; i++) if (_usages[i] == 0x42) tip = true;
+                    {
+                        for (uint i = 0; i < ulen; i++)
+                        {
+                            if (_usages[i] == 0x42) tip = true;
+                            else if (_usages[i] == 0x47) { conf = true; dev.SawConfidence = true; }
+                        }
+                    }
                     if (!tip) continue;
 
                     uint cid = lc, x = 0, y = 0;
@@ -587,6 +611,7 @@ namespace EdgePad
                         c.Id = (int)cid;
                         c.X = x;
                         c.Y = y;
+                        c.Confidence = !dev.SawConfidence || conf;
                         list.Add(c);
                     }
                 }

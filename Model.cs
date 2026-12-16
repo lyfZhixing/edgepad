@@ -118,6 +118,8 @@ namespace EdgePad
             new Preset { Id = "media.play", Name = "播放 / 暂停",     Value = "MediaPlayPause" },
             new Preset { Id = "video.mode", Name = "视频模式（开/关）", Kind = "videomode", Value = "toggle" },
             new Preset { Id = "numpad.mode", Name = "数字小键盘（开/关）", Kind = "numpad", Value = "toggle" },
+            new Preset { Id = "abstouch.mode", Name = "全屏触控·实验（开/关）", Kind = "abstouch", Value = "toggle" },
+            new Preset { Id = "abstouch.target", Name = "全屏触控：切换全屏/活动窗口", Kind = "abstouch", Value = "target" },
             new Preset { Id = "tab.prev",   Name = "上一个标签",      Value = "Ctrl+Shift+Tab" },
             new Preset { Id = "tab.next",   Name = "下一个标签",      Value = "Ctrl+Tab" },
             new Preset { Id = "nav.back",   Name = "后退",            Value = "Alt+Left" },
@@ -192,6 +194,16 @@ namespace EdgePad
         public bool NumpadAutoDim { get; set; } = true;        // 30 秒无操作自动降低悬浮窗透明度
         public bool NumpadAutoExit { get; set; }               // 30 秒无操作自动退出小键盘模式
         public bool NumpadTypingExit { get; set; } = true;     // 回归物理键盘连续打字自动退出小键盘模式
+
+        // 实验性：全屏绝对映射触控模式（PT_TOUCH 虚拟触屏）
+        public string AbsTouchTarget { get; set; } = "monitor"; // monitor（当前屏）/ primary（主屏）/ window（活动窗口）
+        public double AbsTouchPadding { get; set; } = 0.04;     // 四周边缘安全外延（3%~5% 推荐，默认 4%）
+        public bool AbsTouchFilter { get; set; } = true;        // One Euro Filter 自适应防抖
+        public bool AbsTouchOverlay { get; set; } = true;       // 自定义全屏透明光斑与拖尾浮窗
+        public bool AbsTouchTwoFingerRightClick { get; set; } = true; // 双指轻点快捷右键
+        public bool AbsTouchTapAndDrag { get; set; } = true;    // 单指双击按住拖拽（框选文字/文件）
+        public bool AbsTouchHotkey { get; set; } = true;        // 全局一键开关/逃生热键 Ctrl+Alt+T
+
         public bool Enabled { get; set; } = true;
         public bool FreezeCursor { get; set; } = true;
         public int Threshold { get; set; } = 90;

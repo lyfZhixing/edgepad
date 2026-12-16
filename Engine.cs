@@ -310,6 +310,7 @@ namespace EdgePad
             long now = Now();
             TryFirePendingDouble(now);
             CheckMouseRelayTimeout(now);
+            if (AbsoluteTouchMode.On) AbsoluteTouchMode.Tick(now, S, DryRun);
             if (NumpadMode.On) NumpadMode.Tick(now, S, DryRun);
             if (RadialMenuMode.Tick(now, S, DryRun))
             {
@@ -394,6 +395,23 @@ namespace EdgePad
             int rawCount = contacts == null ? 0 : contacts.Count;
             ClickSound.OnTouchFrame(now, rawCount);
             if (!DryRun && rawCount > 0 && (S.SoundFeedback || ClickSound.Enabled)) SoundFx.TouchWake();
+
+            // 全屏绝对触控模式（实验性）：最高优先级独占接管（与数字小键盘、圆盘互斥）
+            if (AbsoluteTouchMode.On)
+            {
+                if (!S.Enabled)
+                {
+                    AbsoluteTouchMode.Set(false, "总开关关闭", DryRun);
+                    return;
+                }
+                if (_down || _fiveActive || _threeActive) Reset();
+                if (_dragging) EndDrag();
+                if (_threeDragging) EndThreeDrag();
+                FlushMouseRelay("全屏触控接管");
+                _lastSampleMs = now;
+                AbsoluteTouchMode.HandleSample(contacts, cc, maxX, maxY, now, S, DryRun);
+                return;
+            }
 
             // 数字小键盘模式：最高优先级拦截（高于圆盘、视频模式与边缘手势，且不受右下角 PalmGuard 与自身按键 TypingGuard 干扰）
             if (NumpadMode.On)
@@ -1596,6 +1614,25 @@ namespace EdgePad
                 return;
             }
 
+            if (spec.Kind == "abstouch")
+            {
+                if (spec.Value == "target")
+                {
+                    S.AbsTouchTarget = S.AbsTouchTarget == "window" ? "monitor" : "window";
+                    S.Save();
+                    string label = S.AbsTouchTarget == "window" ? "当前活动窗口" : "当前屏幕";
+                    Trace?.Invoke("动作 " + key + " = " + spec.Display + " -> 映射目标=" + label);
+                    Notify?.Invoke("全屏触控映射目标：" + label);
+                }
+                else
+                {
+                    AbsoluteTouchMode.Toggle("手势切换");
+                    Trace?.Invoke("动作 " + key + " = " + spec.Display + " -> 全屏触控" + (AbsoluteTouchMode.On ? "开" : "关"));
+                    Notify?.Invoke(AbsoluteTouchMode.On ? "全屏触控（实验）：开（Ctrl+Alt+T 随时退出）" : "全屏触控（实验）：关");
+                }
+                return;
+            }
+
             if (spec.Kind == "middleclick")
             {
                 bool mok = Run(spec);
@@ -1920,6 +1957,7 @@ namespace EdgePad
 
         public void Shutdown()
         {
+            if (AbsoluteTouchMode.On) AbsoluteTouchMode.Set(false, "退出", DryRun);
             if (NumpadMode.On) NumpadMode.Set(false);
             RadialMenuMode.ResetAll();
             EndDrag();
