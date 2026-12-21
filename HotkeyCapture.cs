@@ -85,6 +85,7 @@ namespace EdgePad
         private static int _threadId;
         private static volatile bool _initDone;
         private static volatile bool _active;
+        private static volatile int _lastError;
 
         private static volatile bool _ctrl, _shift, _alt, _win;
 
@@ -94,11 +95,12 @@ namespace EdgePad
         /// <summary>修饰键状态变化（用于界面实时回显）。参数形如 "Ctrl Shift"。</summary>
         public static event Action<string> Modifiers;
 
-        /// <summary>按 Esc 取消，或钩子安装失败。</summary>
+        /// <summary>按 Esc 取消。</summary>
         public static event Action Cancelled;
 
         public static bool Active { get { return _active; } }
         public static bool Installed { get { return _hook != IntPtr.Zero; } }
+        public static int LastError { get { return _lastError; } }
 
         /// <summary>开始录制。返回 false 表示钩子没装上（此时应回退到别的方式）。</summary>
         public static bool Start()
@@ -155,12 +157,15 @@ namespace EdgePad
             MSG peek;
             PeekMessageW(out peek, IntPtr.Zero, 0, 0, 0);   // 先把消息队列建出来
 
-            _hook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, GetModuleHandleW(null), 0);
+            IntPtr myHook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, GetModuleHandleW(null), 0);
+            if (myHook == IntPtr.Zero)
+                myHook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, IntPtr.Zero, 0);
+            _lastError = myHook == IntPtr.Zero ? Marshal.GetLastWin32Error() : 0;
+            _hook = myHook;
             _initDone = true;
-            if (_hook == IntPtr.Zero)
+            if (myHook == IntPtr.Zero)
             {
-                // 钩子安装失败时不触发 Cancelled：Start() 会同步返回 false 让调用方平滑降级到窗口内录制，
-                // 避免异步 Cancelled 把刚刚切入的窗口内兜底录制立刻取消掉。
+                Log.Write("键盘录制钩子安装失败 err=" + _lastError + "，将使用窗口内录制");
                 return;
             }
 
@@ -171,7 +176,8 @@ namespace EdgePad
                 DispatchMessageW(ref msg);
             }
 
-            if (_hook != IntPtr.Zero) { UnhookWindowsHookEx(_hook); _hook = IntPtr.Zero; }
+            UnhookWindowsHookEx(myHook);
+            if (_hook == myHook) _hook = IntPtr.Zero;
         }
 
         public static void Uninstall()
@@ -182,6 +188,12 @@ namespace EdgePad
             if (t == null) return;
             if (tid != 0) PostThreadMessageW(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
             t.Join(500);
+            IntPtr leftover = _hook;
+            if (leftover != IntPtr.Zero)
+            {
+                UnhookWindowsHookEx(leftover);
+                _hook = IntPtr.Zero;
+            }
             lock (Gate) { _thread = null; _threadId = 0; _initDone = false; }
         }
 
@@ -191,56 +203,74 @@ namespace EdgePad
             if (h != null) h(KeyNames.ModifierText(_ctrl, _shift, _alt, _win));
         }
 
+        internal static bool IsModifierDown(int vk)
+        {
+            return Down(vk);
+        }
+
         private static IntPtr Callback(int nCode, IntPtr wParam, IntPtr lParam)
         {
             if (nCode < 0 || !_active)
                 return CallNextHookEx(_hook, nCode, wParam, lParam);
 
-            int msg = wParam.ToInt32();
-            bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
-            bool isUp = msg == WM_KEYUP || msg == WM_SYSKEYUP;
-            if (!isDown && !isUp) return CallNextHookEx(_hook, nCode, wParam, lParam);
-
-            var info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
-            int vk = info.vkCode;
-
-            // 修饰键：只更新状态，不结束录制
-            if (KeyNames.IsModifier(vk))
+            try
             {
-                bool v = isDown;
-                switch (vk)
+                int msg = wParam.ToInt32();
+                bool isDown = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+                bool isUp = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+                if (!isDown && !isUp) return CallNextHookEx(_hook, nCode, wParam, lParam);
+
+                var info = (KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(KBDLLHOOKSTRUCT));
+                int vk = info.vkCode;
+
+                // 修饰键：只更新状态，不结束录制
+                if (KeyNames.IsModifier(vk))
                 {
-                    case 0x11: case 0xA2: case 0xA3: _ctrl = v; break;
-                    case 0x10: case 0xA0: case 0xA1: _shift = v; break;
-                    case 0x12: case 0xA4: case 0xA5: _alt = v; break;
-                    case 0x5B: case 0x5C: _win = v; break;
+                    bool v = isDown;
+                    switch (vk)
+                    {
+                        case 0x11: case 0xA2: case 0xA3: _ctrl = v; break;
+                        case 0x10: case 0xA0: case 0xA1: _shift = v; break;
+                        case 0x12: case 0xA4: case 0xA5: _alt = v; break;
+                        case 0x5B: case 0x5C: _win = v; break;
+                    }
+                    RaiseModifiers();
+                    return new IntPtr(1);   // 吞掉，别让 Ctrl 漏给系统
                 }
-                RaiseModifiers();
-                return new IntPtr(1);   // 吞掉，别让 Ctrl 漏给系统
-            }
 
-            if (!isDown) return new IntPtr(1);   // 主键的抬起也吞掉
+                if (!isDown) return new IntPtr(1);   // 主键的抬起也吞掉
 
-            if (vk == VK_ESCAPE)
-            {
+                if (vk == VK_ESCAPE)
+                {
+                    _active = false;
+                    var c = Cancelled;
+                    if (c != null) c();
+                    return new IntPtr(1);
+                }
+
+                string name = KeyNames.Of(vk);
+                if (name == null)
+                {
+                    // 不认识的键：不结束录制，让用户换个键
+                    return new IntPtr(1);
+                }
+
+                // 同时参考当前修饰键物理态，防止修饰键按下消息被其他钩子吃掉时漏掉 Alt/Ctrl/Shift/Win
+                bool ctrl = _ctrl || Down(0x11) || Down(0xA2) || Down(0xA3);
+                bool shift = _shift || Down(0x10) || Down(0xA0) || Down(0xA1);
+                bool alt = _alt || Down(0x12) || Down(0xA4) || Down(0xA5);
+                bool win = _win || Down(0x5B) || Down(0x5C);
+
+                string chord = KeyNames.Chord(ctrl, shift, alt, win, vk);
                 _active = false;
-                var c = Cancelled;
-                if (c != null) c();
+                var h2 = Captured;
+                if (h2 != null) h2(chord);
                 return new IntPtr(1);
             }
-
-            string name = KeyNames.Of(vk);
-            if (name == null)
+            catch
             {
-                // 不认识的键：不结束录制，让用户换个键
-                return new IntPtr(1);
+                return CallNextHookEx(_hook, nCode, wParam, lParam);
             }
-
-            string chord = KeyNames.Chord(_ctrl, _shift, _alt, _win, vk);
-            _active = false;
-            var h2 = Captured;
-            if (h2 != null) h2(chord);
-            return new IntPtr(1);
         }
     }
 }

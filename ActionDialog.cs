@@ -638,13 +638,18 @@ namespace EdgePad
             _hint.Foreground = new SolidColorBrush(Color.FromRgb(0xA7, 0x92, 0xFF));
             _hint.Text = "正在录制……按住修饰键再按主键，例如 Ctrl+C（Esc 取消）";
 
+            // 始终把键盘焦点收回到窗口本身：
+            // 1. 禁用 _record 按钮后焦点可能悬空；
+            // 2. 若底层键盘钩子被安全软件/系统静默拦截，按键会落到窗口 PreviewKeyDown 兜底，保证录得到且 Esc 可取消。
+            Focusable = true;
+            Focus();
+            Keyboard.Focus(this);
+
             // 用系统级键盘钩子录：跟焦点无关，也不怕控件的命令把组合键吃掉
             if (!HotkeyCapture.Start())
             {
-                _hint.Text = "键盘钩子没装上，改用窗口内录制：请保持本窗口焦点后按键";
+                _hint.Text = "键盘钩子没装上，改用窗口内录制：请保持本窗口焦点后按键（Esc 取消）";
                 _hint.Foreground = new SolidColorBrush(Color.FromRgb(0xF0, 0x95, 0x95));
-                Focus();
-                Keyboard.Focus(this);
             }
         }
 
@@ -686,10 +691,12 @@ namespace EdgePad
             }));
         }
 
-        /// <summary>兜底路径：钩子装不上时才走 WPF 的按键事件。</summary>
+        /// <summary>兜底路径：钩子没装上或被安全软件/系统静默吞掉未拦截时，由窗口 PreviewKeyDown 接管录制。</summary>
         private void OnKeyDownCapture(object sender, KeyEventArgs e)
         {
-            if (!_recording || HotkeyCapture.Active) return;
+            // 注意：不再因 HotkeyCapture.Active == true 而提前 return。
+            // 钩子正常工作时会吞掉按键（根本不会到达这里）；一旦到达这里说明钩子未拦截到该键，必须由窗口兜底接住。
+            if (!_recording) return;
             e.Handled = true;
 
             Key key = e.Key == Key.System ? e.SystemKey
@@ -706,10 +713,10 @@ namespace EdgePad
 
             var parts = new List<string>();
             var mods = Keyboard.Modifiers;
-            if ((mods & ModifierKeys.Control) != 0) parts.Add("Ctrl");
-            if ((mods & ModifierKeys.Shift) != 0) parts.Add("Shift");
-            if ((mods & ModifierKeys.Alt) != 0) parts.Add("Alt");
-            if ((mods & ModifierKeys.Windows) != 0) parts.Add("Win");
+            if ((mods & ModifierKeys.Control) != 0 || HotkeyCapture.IsModifierDown(0x11) || HotkeyCapture.IsModifierDown(0xA2) || HotkeyCapture.IsModifierDown(0xA3)) parts.Add("Ctrl");
+            if ((mods & ModifierKeys.Shift) != 0 || HotkeyCapture.IsModifierDown(0x10) || HotkeyCapture.IsModifierDown(0xA0) || HotkeyCapture.IsModifierDown(0xA1)) parts.Add("Shift");
+            if ((mods & ModifierKeys.Alt) != 0 || HotkeyCapture.IsModifierDown(0x12) || HotkeyCapture.IsModifierDown(0xA4) || HotkeyCapture.IsModifierDown(0xA5)) parts.Add("Alt");
+            if ((mods & ModifierKeys.Windows) != 0 || HotkeyCapture.IsModifierDown(0x5B) || HotkeyCapture.IsModifierDown(0x5C)) parts.Add("Win");
             parts.Add(name);
 
             _text.Text = string.Join("+", parts);

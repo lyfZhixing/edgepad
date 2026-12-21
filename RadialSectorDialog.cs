@@ -432,13 +432,13 @@ namespace EdgePad
             btn.Content = "请按键…";
             btn.Background = AccentBg;
 
+            // 始终将焦点收回窗口，保证即使底层钩子被静默拦截时 PreviewKeyDown 也能可靠兜底
+            Focusable = true;
+            Focus();
+            Keyboard.Focus(this);
+
             // 优先使用系统级键盘钩子录制（不受中文输入法、焦点控件或系统组合键拦截影响）
-            if (!HotkeyCapture.Start())
-            {
-                // 钩子装不上时降级为窗口内 PreviewKeyDown 录制
-                Focus();
-                Keyboard.Focus(this);
-            }
+            HotkeyCapture.Start();
         }
 
         private void StopRecord()
@@ -483,7 +483,9 @@ namespace EdgePad
 
         private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (_recordingTarget == null || HotkeyCapture.Active) return;
+            // 不再因 HotkeyCapture.Active == true 而提前 return：钩子生效时会吞掉按键，
+            // 能落到这里说明钩子未拦截到，必须由窗口兜底完成录制与 Esc 取消。
+            if (_recordingTarget == null) return;
             e.Handled = true;
             Key k = e.Key == Key.System ? e.SystemKey
                   : e.Key == Key.ImeProcessed ? e.ImeProcessedKey
@@ -498,10 +500,10 @@ namespace EdgePad
             if (string.IsNullOrEmpty(keyName)) return;
 
             var parts = new List<string>();
-            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) parts.Add("Ctrl");
-            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) parts.Add("Shift");
-            if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0) parts.Add("Alt");
-            if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0) parts.Add("Win");
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0 || HotkeyCapture.IsModifierDown(0x11) || HotkeyCapture.IsModifierDown(0xA2) || HotkeyCapture.IsModifierDown(0xA3)) parts.Add("Ctrl");
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0 || HotkeyCapture.IsModifierDown(0x10) || HotkeyCapture.IsModifierDown(0xA0) || HotkeyCapture.IsModifierDown(0xA1)) parts.Add("Shift");
+            if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0 || HotkeyCapture.IsModifierDown(0x12) || HotkeyCapture.IsModifierDown(0xA4) || HotkeyCapture.IsModifierDown(0xA5)) parts.Add("Alt");
+            if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0 || HotkeyCapture.IsModifierDown(0x5B) || HotkeyCapture.IsModifierDown(0x5C)) parts.Add("Win");
             parts.Add(keyName);
 
             _recordingTarget.Text = string.Join("+", parts);
