@@ -80,9 +80,10 @@ namespace EdgePad
 
         private static readonly object Gate = new object();
         private static HookProc _proc;
-        private static IntPtr _hook = IntPtr.Zero;
+        private static volatile IntPtr _hook = IntPtr.Zero;
         private static Thread _thread;
         private static int _threadId;
+        private static volatile bool _initDone;
         private static volatile bool _active;
 
         private static volatile bool _ctrl, _shift, _alt, _win;
@@ -104,7 +105,7 @@ namespace EdgePad
         {
             EnsureThread();
             long until = Environment.TickCount64 + 1500;
-            while (Environment.TickCount64 < until && _hook == IntPtr.Zero && _thread != null && _thread.IsAlive)
+            while (Environment.TickCount64 < until && !_initDone && _thread != null && _thread.IsAlive)
                 Thread.Sleep(5);
 
             if (_hook == IntPtr.Zero) return false;
@@ -139,6 +140,8 @@ namespace EdgePad
             lock (Gate)
             {
                 if (_thread != null && _thread.IsAlive) return;
+                _initDone = false;
+                _hook = IntPtr.Zero;
                 _thread = new Thread(HookThread) { IsBackground = true, Name = "EdgePad.KeyHook" };
                 _thread.Start();
             }
@@ -153,10 +156,11 @@ namespace EdgePad
             PeekMessageW(out peek, IntPtr.Zero, 0, 0, 0);   // 先把消息队列建出来
 
             _hook = SetWindowsHookExW(WH_KEYBOARD_LL, _proc, GetModuleHandleW(null), 0);
+            _initDone = true;
             if (_hook == IntPtr.Zero)
             {
-                var h = Cancelled;
-                if (h != null) h();
+                // 钩子安装失败时不触发 Cancelled：Start() 会同步返回 false 让调用方平滑降级到窗口内录制，
+                // 避免异步 Cancelled 把刚刚切入的窗口内兜底录制立刻取消掉。
                 return;
             }
 
@@ -178,7 +182,7 @@ namespace EdgePad
             if (t == null) return;
             if (tid != 0) PostThreadMessageW(tid, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
             t.Join(500);
-            lock (Gate) { _thread = null; _threadId = 0; }
+            lock (Gate) { _thread = null; _threadId = 0; _initDone = false; }
         }
 
         private static void RaiseModifiers()

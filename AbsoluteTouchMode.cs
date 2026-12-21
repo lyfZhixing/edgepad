@@ -102,6 +102,9 @@ namespace EdgePad
         public static event Action<AbsTouchVisualFrame> VisualUpdated;
         public static event Action<string> ActionFeedback;
 
+        /// <summary>开启前确认回调（用于弹窗告知实验性风险与退出方式）。返回 false 则中止开启；dryRun 与关闭不触发。</summary>
+        public static Func<string, bool> ConfirmEnable;
+
         /// <summary>仅给 DryRun 自检观测每一帧生成的 PT_TOUCH 注入数组。</summary>
         public static event Action<TouchInjectPoint[], int> DryRunInjected;
 
@@ -111,6 +114,12 @@ namespace EdgePad
 
             if (on)
             {
+                if (!dryRun)
+                {
+                    var confirm = ConfirmEnable;
+                    if (confirm != null && !confirm(reason)) return;
+                }
+
                 // 与小键盘、圆盘互斥，避免两个全板独占模式互相抢占
                 if (NumpadMode.On) NumpadMode.Set(false, "切换至全屏触控");
                 if (RadialMenuMode.Active) RadialMenuMode.Close("切换至全屏触控");
@@ -226,11 +235,71 @@ namespace EdgePad
             sy = target.Top + v * height;
         }
 
-        /// <summary>解析当前目标映射区域（当前显示器 / 主显示器 / 前台活动窗口）。</summary>
+        public sealed class MonitorTargetInfo
+        {
+            public string Id;
+            public string Label;
+            public Native.RECT Bounds;
+            public bool IsPrimary;
+        }
+
+        private const uint MONITORINFOF_PRIMARY = 0x00000001;
+
+        /// <summary>枚举当前所有已连接显示器（物理像素边界，主屏排在首位），供多屏锁定使用。</summary>
+        public static List<MonitorTargetInfo> GetMonitors()
+        {
+            var raw = new List<(Native.RECT Bounds, bool Primary)>();
+            Native.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, (IntPtr hMon, IntPtr hdc, ref Native.RECT rc, IntPtr data) =>
+            {
+                var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+                if (Native.GetMonitorInfoW(hMon, ref mi))
+                {
+                    raw.Add((mi.rcMonitor, (mi.dwFlags & MONITORINFOF_PRIMARY) != 0));
+                }
+                return true;
+            }, IntPtr.Zero);
+
+            if (raw.Count == 0)
+            {
+                raw.Add((new Native.RECT
+                {
+                    Left = 0,
+                    Top = 0,
+                    Right = Math.Max(1, Native.GetSystemMetrics(0)),
+                    Bottom = Math.Max(1, Native.GetSystemMetrics(1))
+                }, true));
+            }
+
+            // 稳定排序：主屏优先，其余按左上角坐标从左到右、从上到下排列
+            raw.Sort((a, b) =>
+            {
+                if (a.Primary != b.Primary) return a.Primary ? -1 : 1;
+                int cx = a.Bounds.Left.CompareTo(b.Bounds.Left);
+                return cx != 0 ? cx : a.Bounds.Top.CompareTo(b.Bounds.Top);
+            });
+
+            var result = new List<MonitorTargetInfo>(raw.Count);
+            for (int i = 0; i < raw.Count; i++)
+            {
+                var item = raw[i];
+                int w = Math.Max(1, item.Bounds.Right - item.Bounds.Left);
+                int h = Math.Max(1, item.Bounds.Bottom - item.Bounds.Top);
+                result.Add(new MonitorTargetInfo
+                {
+                    Id = "screen:" + i,
+                    Label = "显示器 " + (i + 1) + (item.Primary ? "（主）" : "") + " " + w + "×" + h,
+                    Bounds = item.Bounds,
+                    IsPrimary = item.Primary
+                });
+            }
+            return result;
+        }
+
+        /// <summary>解析当前目标映射区域（主显示器 / 指定编号显示器 / 当前光标所在显示器 / 前台活动窗口）。</summary>
         public static Native.RECT ResolveTargetRect(Settings s, out bool isWindow)
         {
             isWindow = false;
-            string mode = s != null && !string.IsNullOrEmpty(s.AbsTouchTarget) ? s.AbsTouchTarget : "monitor";
+            string mode = s != null && !string.IsNullOrEmpty(s.AbsTouchTarget) ? s.AbsTouchTarget : "primary";
 
             if (string.Equals(mode, "window", StringComparison.OrdinalIgnoreCase))
             {
@@ -246,6 +315,17 @@ namespace EdgePad
                         return wr;
                     }
                 }
+            }
+
+            if (mode.StartsWith("screen:", StringComparison.OrdinalIgnoreCase))
+            {
+                int idx;
+                if (int.TryParse(mode.Substring("screen:".Length), out idx) && idx >= 0)
+                {
+                    var mons = GetMonitors();
+                    if (idx < mons.Count) return mons[idx].Bounds;
+                }
+                return GetMonitorRect(new Native.POINT { X = 0, Y = 0 }, MONITOR_DEFAULTTOPRIMARY);
             }
 
             if (string.Equals(mode, "primary", StringComparison.OrdinalIgnoreCase))

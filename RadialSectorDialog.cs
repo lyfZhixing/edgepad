@@ -90,6 +90,16 @@ namespace EdgePad
 
             SourceInitialized += (s, e) => ActionDialog.ApplyDarkTitleBar(this);
             PreviewKeyDown += OnWindowPreviewKeyDown;
+            HotkeyCapture.Captured += OnHotkeyCaptured;
+            HotkeyCapture.Cancelled += OnHotkeyCancelled;
+            HotkeyCapture.Modifiers += OnHotkeyModifiers;
+            Closed += (s, e) =>
+            {
+                HotkeyCapture.Captured -= OnHotkeyCaptured;
+                HotkeyCapture.Cancelled -= OnHotkeyCancelled;
+                HotkeyCapture.Modifiers -= OnHotkeyModifiers;
+                HotkeyCapture.Stop();
+            };
 
             var item = current != null ? current.Clone() : new RadialItem();
 
@@ -421,10 +431,19 @@ namespace EdgePad
             _recordingBtn = btn;
             btn.Content = "请按键…";
             btn.Background = AccentBg;
+
+            // 优先使用系统级键盘钩子录制（不受中文输入法、焦点控件或系统组合键拦截影响）
+            if (!HotkeyCapture.Start())
+            {
+                // 钩子装不上时降级为窗口内 PreviewKeyDown 录制
+                Focus();
+                Keyboard.Focus(this);
+            }
         }
 
         private void StopRecord()
         {
+            HotkeyCapture.Stop();
             if (_recordingBtn != null)
             {
                 _recordingBtn.Content = _recordingBtn == _btnRecord ? "录制" : "录";
@@ -434,11 +453,43 @@ namespace EdgePad
             _recordingBtn = null;
         }
 
+        private void OnHotkeyCaptured(string chord)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_recordingTarget == null) return;
+                _recordingTarget.Text = chord;
+                StopRecord();
+            }));
+        }
+
+        private void OnHotkeyCancelled()
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_recordingTarget == null) return;
+                StopRecord();
+            }));
+        }
+
+        private void OnHotkeyModifiers(string mods)
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (_recordingTarget == null || _recordingBtn == null) return;
+                _recordingBtn.Content = string.IsNullOrEmpty(mods) ? "请按键…" : (mods + "+…");
+            }));
+        }
+
         private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
         {
-            if (_recordingTarget == null) return;
+            if (_recordingTarget == null || HotkeyCapture.Active) return;
             e.Handled = true;
-            Key k = e.Key == Key.System ? e.SystemKey : e.Key;
+            Key k = e.Key == Key.System ? e.SystemKey
+                  : e.Key == Key.ImeProcessed ? e.ImeProcessedKey
+                  : e.Key == Key.DeadCharProcessed ? e.DeadCharProcessedKey
+                  : e.Key;
+            if (k == Key.Escape) { StopRecord(); return; }
             if (k == Key.LeftCtrl || k == Key.RightCtrl || k == Key.LeftAlt || k == Key.RightAlt
                 || k == Key.LeftShift || k == Key.RightShift || k == Key.LWin || k == Key.RWin)
                 return;

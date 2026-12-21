@@ -219,6 +219,172 @@ namespace EdgePad
             return dlg.ShowDialog() == true;
         }
 
+        /// <summary>开启「全屏绝对映射触控（实验性）」前的风险与退出方式提醒弹窗。</summary>
+        public static bool ConfirmAbsoluteTouchEnable(Window owner, bool hotkeyEnabled, out bool dontShowAgain)
+        {
+            dontShowAgain = false;
+            bool visibleOwner = owner != null && owner.IsVisible;
+
+            var dlg = new Window
+            {
+                Title = "实验性功能开启提醒 · 全屏绝对映射触控",
+                Owner = visibleOwner ? owner : null,
+                Topmost = !visibleOwner,
+                Width = 470,
+                SizeToContent = SizeToContent.Height,
+                ResizeMode = ResizeMode.NoResize,
+                WindowStartupLocation = visibleOwner ? WindowStartupLocation.CenterOwner : WindowStartupLocation.CenterScreen,
+                Background = new SolidColorBrush(Color.FromRgb(0x10, 0x11, 0x18)),
+                Foreground = new SolidColorBrush(Color.FromRgb(0xEF, 0xF1, 0xF7))
+            };
+            dlg.SourceInitialized += (s, e) => ApplyDarkTitleBar(dlg);
+
+            var root = new StackPanel();
+            var shell = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x10, 0x11, 0x18)),
+                Padding = new Thickness(22, 20, 22, 20),
+                Child = root
+            };
+
+            var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
+            badgeRow.Children.Add(new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x36, 0x26, 0x10)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x78, 0x52, 0x18)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Width = 28,
+                Height = 28,
+                Margin = new Thickness(0, 0, 10, 0),
+                Child = new TextBlock
+                {
+                    Text = "!",
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24)),
+                    FontSize = 15,
+                    FontWeight = FontWeights.Bold,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            });
+            badgeRow.Children.Add(new TextBlock
+            {
+                Text = "即将开启「全屏绝对映射触控」（实验性）",
+                FontSize = 15,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xFC, 0xD3, 0x4D)),
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            root.Children.Add(badgeRow);
+
+            // 风险提示卡片
+            var riskCard = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x19, 0x1A, 0x25)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x2E, 0x43)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 12, 14, 12),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var riskStack = new StackPanel();
+            riskStack.Children.Add(new TextBlock
+            {
+                Text = "使用须知与风险提示",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xEF, 0xF1, 0xF7)),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            riskStack.Children.Add(new TextBlock
+            {
+                Text = "• 开启后触控板将接管为 1:1 绝对触屏映射（类似平板触屏），原有相对光标移动与日常手势会暂时停用。\n"
+                     + "• 该功能仍处于实验阶段，在部分触控板驱动、多屏混合缩放或特定应用下可能出现光标异常或操作不适应。\n"
+                     + "• 多显示器环境下建议在设置中直接锁定指定显示器，避免跨屏误操作。",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xA3, 0xA8, 0xBD)),
+                FontSize = 12,
+                LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap
+            });
+            riskCard.Child = riskStack;
+            root.Children.Add(riskCard);
+
+            // 退出方式卡片（高亮强调，确保用户随时能安全退出）
+            var exitCard = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x10, 0x22, 0x20)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x1F, 0x4D, 0x43)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 11, 14, 11),
+                Margin = new Thickness(0, 0, 0, 12)
+            };
+            var exitStack = new StackPanel();
+            exitStack.Children.Add(new TextBlock
+            {
+                Text = "随时退出方式（请先记住）",
+                Foreground = new SolidColorBrush(Color.FromRgb(0x6E, 0xE7, 0xB7)),
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 6)
+            });
+            string hotkeyTip = hotkeyEnabled
+                ? "• 键盘快捷键：随时按 Ctrl + Alt + T 一键紧急退出（推荐）\n"
+                : "• 键盘快捷键：当前未启用 Ctrl + Alt + T，建议先在下方勾选开启以防误困\n";
+            exitStack.Children.Add(new TextBlock
+            {
+                Text = hotkeyTip
+                     + "• 鼠标 / 界面：外接物理鼠标不受影响，可直接点击界面开关或系统托盘菜单关闭\n"
+                     + "• 兜底退出：按 Win + L 锁屏后会自动退出全屏触控模式",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xC7, 0xEC, 0xE1)),
+                FontSize = 12,
+                LineHeight = 19,
+                TextWrapping = TextWrapping.Wrap
+            });
+            exitCard.Child = exitStack;
+            root.Children.Add(exitCard);
+
+            var chkDismiss = new CheckBox
+            {
+                Content = "我已了解风险与退出方式，下次开启不再提醒",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xA3, 0xA8, 0xBD)),
+                FontSize = 12,
+                Margin = new Thickness(2, 0, 0, 14)
+            };
+            root.Children.Add(chkDismiss);
+
+            var btnRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right
+            };
+            var cancel = new Button
+            {
+                Content = "取消",
+                Style = (Style)Application.Current.FindResource("GhostButton"),
+                Padding = new Thickness(14, 6, 14, 6),
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            cancel.Click += (s, e) => { dlg.DialogResult = false; dlg.Close(); };
+
+            var confirm = new Button
+            {
+                Content = "了解风险，继续开启",
+                Style = (Style)Application.Current.FindResource("PrimaryButton"),
+                Padding = new Thickness(14, 6, 14, 6)
+            };
+            confirm.Click += (s, e) => { dlg.DialogResult = true; dlg.Close(); };
+
+            btnRow.Children.Add(cancel);
+            btnRow.Children.Add(confirm);
+            root.Children.Add(btnRow);
+
+            dlg.Content = shell;
+            bool ok = dlg.ShowDialog() == true;
+            dontShowAgain = ok && chkDismiss.IsChecked == true;
+            return ok;
+        }
+
         private void BuildUi(BindingDef def)
         {
             var root = new StackPanel();
@@ -526,7 +692,10 @@ namespace EdgePad
             if (!_recording || HotkeyCapture.Active) return;
             e.Handled = true;
 
-            Key key = e.Key == Key.System ? e.SystemKey : e.Key;
+            Key key = e.Key == Key.System ? e.SystemKey
+                    : e.Key == Key.ImeProcessed ? e.ImeProcessedKey
+                    : e.Key == Key.DeadCharProcessed ? e.DeadCharProcessedKey
+                    : e.Key;
             if (key == Key.Escape) { EndRecording("已取消录制", false); return; }
             if (key == Key.LeftCtrl || key == Key.RightCtrl || key == Key.LeftShift || key == Key.RightShift ||
                 key == Key.LeftAlt || key == Key.RightAlt || key == Key.LWin || key == Key.RWin)

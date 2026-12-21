@@ -79,6 +79,21 @@ namespace EdgePad
 
         private void FitVirtualScreen()
         {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            int vx = Native.GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+            int vy = Native.GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+            int vw = Math.Max(1, Native.GetSystemMetrics(78)); // SM_CXVIRTUALSCREEN
+            int vh = Math.Max(1, Native.GetSystemMetrics(79)); // SM_CYVIRTUALSCREEN
+
+            if (hwnd != IntPtr.Zero)
+            {
+                // 直接以物理像素铺满整个虚拟桌面，避免多屏混合 DPI 下 WPF SystemParameters 缩放偏差
+                const uint SWP_NOZORDER = 0x0004;
+                const uint SWP_NOACTIVATE = 0x0010;
+                Native.SetWindowPos(hwnd, IntPtr.Zero, vx, vy, vw, vh, SWP_NOZORDER | SWP_NOACTIVATE);
+                return;
+            }
+
             Left = SystemParameters.VirtualScreenLeft;
             Top = SystemParameters.VirtualScreenTop;
             Width = Math.Max(1, SystemParameters.VirtualScreenWidth);
@@ -179,8 +194,15 @@ namespace EdgePad
             var src = PresentationSource.FromVisual(this);
             if (src != null && src.CompositionTarget != null)
             {
-                Point screenDip = src.CompositionTarget.TransformFromDevice.Transform(new Point(px, py));
-                return new Point(screenDip.X - Left, screenDip.Y - Top);
+                try
+                {
+                    return PointFromScreen(new Point(px, py));
+                }
+                catch
+                {
+                    Point screenDip = src.CompositionTarget.TransformFromDevice.Transform(new Point(px, py));
+                    return new Point(screenDip.X - Left, screenDip.Y - Top);
+                }
             }
             return new Point(px - Left, py - Top);
         }

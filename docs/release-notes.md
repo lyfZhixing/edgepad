@@ -1,26 +1,32 @@
-## EdgePad v1.9.0
+## EdgePad v1.9.1
 
-本版本新增实验性场景模式——**全屏绝对映射触控（类灵犀悬浮触控 · `PT_TOUCH` 虚拟触屏）**，将 Windows 精密触控板 1:1 绝对映射到屏幕或当前活动窗口，带来接近平板/触屏的多指交互体验；未开启时对原有全部功能零影响。
+本版本聚焦社区反馈（[#4](https://github.com/lyfZhixing/edgepad/issues/4)）中的稳定性与易用性问题，重点修复全屏绝对触控原生光标泄漏与多屏适配、热键录制缺陷，并为实验性全屏触控新增开启风险与退出方式提醒。
 
-### 新增实验性功能
+### 问题修复
 
-- **全屏绝对映射触控（`AbsoluteTouchMode` / `TouchInjector`）**：
-  - 基于 Win32 `CreateSyntheticPointerDevice` + `InjectSyntheticPointerInput` 注入原生 `PT_TOUCH` 多点触控（独立高优先级后台线程、`≥0.2ms` 节流保护、虚拟桌面边界 Clamp）。
-  - **纯电容触屏语义**：单指轻点即左键、单指滑动即原生惯性滚屏/拖拽、长按呼出系统右键菜单、双指捏合缩放与旋转、多指并发独立触控。
-  - **盲触精度补偿**：支持**当前屏幕 / 主屏幕 / 当前活动窗口（`DWMWA_EXTENDED_FRAME_BOUNDS`）**三种映射目标、四周 0%~10% 安全外延 Padding、`OneEuroFilter` 自适应防抖（低速稳、高速跟手）、HID `Confidence` 硬件防误触与多显示器负坐标/`PerMonitorV2` DPI 精准对齐。
-  - **桌面高频手势增强**：支持**双指轻点快捷右键**与**单指双击按住框选拖拽（Tap-and-Drag）**。
-  - **透明视觉闭环浮窗（`AbsoluteTouchOverlay`）**：全屏鼠标穿透浮窗按需绘制多指半透明光斑、250ms 淡出轨迹拖尾与活动窗口映射虚线框，静止时 0% CPU。
-  - **原生光标隔离与外接鼠标放行（`ClickSuppressor` / `TouchpadSource`）**：活跃期拦截触控板原生光标位移、点击与纵横滚轮，同时精准放行 `PT_TOUCH` 提升的传统鼠标事件与外接物理鼠标（`RAWMOUSE`）。
-  - **多重安全逃生与防幽灵触点**：全局一键开关/逃生热键 **`Ctrl+Alt+T`**、托盘与导航栏快捷切换、锁屏自动退出、400ms 断流看门狗，退出或异常时强制补发 `POINTER_FLAG_UP | POINTER_FLAG_CANCELED`。
+- **修复全屏绝对触控下原生触控板鼠标事件泄漏（防抖动 / 防误触抖动放大）**：
+  - `TouchpadSource.IsExternalPhysicalMouse` 现会结合 `RAWMOUSE` 标志位（`MOUSE_MOVE_ABSOLUTE`）、触摸提升签名（`MI_WP_SIGNATURE`）、虚拟/内置接口（`ROOT#` / `RDP_MOU` / `ACPI#` / `PNP0F13`）及已登记触控板的 `VID&PID` 精准过滤触控板自身合成的鼠标报文，仅放行真正的外接物理鼠标，避免原生光标与 `PT_TOUCH` 绝对注入互相拉扯抖动。
+- **修复热键录制两处缺陷与欧洲/ISO 键盘兼容**：
+  - 修复 `HotkeyCapture` 在低级键盘钩子（`WH_KEYBOARD_LL`）安装失败时异步触发 `Cancelled` 导致 WPF 窗口内兜底录制被立刻取消的竞态问题，并补充 `Key.ImeProcessed` / `Key.DeadCharProcessed` 处理（中文输入法下也能正常录制）。
+  - 圆盘菜单扇区设置（`RadialSectorDialog`）正式接入 `HotkeyCapture` 录制，并补齐 `Esc` 取消与输入法兼容。
+  - `KeyNames` 补录欧洲/ISO 键盘的 `Oem102 (0xE2)` 键码。
+- **修复全屏触控扩展屏跳屏与多屏混合 DPI 光斑偏移**：
+  - 支持枚举所有已连接显示器（物理像素边界）并在设置面板中直接锁定指定显示器（`显示器 1（主）`、`显示器 2` 等）；默认目标由「跟随光标」调整为「主屏幕」，避免扩展屏环境下跨屏随机切换。
+  - `AbsoluteTouchOverlay` 改用 `SetWindowPos` 按物理虚拟桌面像素铺满，并优先通过 `PointFromScreen` 转换坐标，修正多屏不同缩放比例下的光斑错位。
+
+### 体验优化
+
+- **全屏触控（实验性）开启风险提醒弹窗**：
+  - 通过主界面开关、导航栏圆点、托盘菜单、`Ctrl+Alt+T` 或手势首次开启全屏触控前，会弹出风险与退出方式提醒（明确告知接管语义、多屏建议，以及 `Ctrl+Alt+T` / 外接鼠标 / `Win+L` 锁屏等随时退出方式），支持勾选「下次开启不再提醒」。
 
 ### 自检与稳定性
 
-- `Release x64` 编译 0 警告 0 错误，全量自检通过：**`--selftest` 163/163**（新增 4 项 `PT_TOUCH` 结构体布局、负坐标/Padding 映射、One Euro Filter 与多指状态机/超时取消自检）。
+- `Release x64` 编译 0 警告 0 错误，全量自检通过：**`--selftest` 167/167**（新增 4 项外接鼠标过滤、多屏枚举锁定、`Oem102` 键码往返与全屏触控开启确认回调自检）。
 
 ### 下载
 
 - 下载下方 `EdgePad.exe`（Windows x64 单文件自包含版，约 __SIZE__ MB，免安装、自带 .NET 运行时），双击即用。
 - 首次运行 Windows 可能提示“未知发布者”，选「更多信息 → 仍要运行」。
-- v1.8.0 / v1.7.0 / v1.6.x / v1.5.x / v1.4.0 / v1.3.0 / v1.2.0 用户可以直接在应用内右下角「检查更新」升级；更早版本需要手动下载这一版。
+- v1.9.0 / v1.8.0 / v1.7.0 / v1.6.x / v1.5.x / v1.4.0 / v1.2.0 用户可以直接在应用内右下角「检查更新」升级；更早版本需要手动下载这一版。
 
 `SHA256`: `__SHA256__`

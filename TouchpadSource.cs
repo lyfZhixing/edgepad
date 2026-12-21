@@ -207,6 +207,8 @@ namespace EdgePad
         }
 
         private readonly Dictionary<string, Dev> _devs = new Dictionary<string, Dev>(StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> _touchpadVidPids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<IntPtr, bool> _externalMouseCache = new Dictionary<IntPtr, bool>();
         private int _badFrames;
 
         // 热路径复用缓冲：这些以前每帧新建一次
@@ -258,6 +260,7 @@ namespace EdgePad
         public void Rescan()
         {
             _pathCache.Clear();
+            _externalMouseCache.Clear();
             int maxX = 0, maxY = 0;
             var names = new List<string>();
 
@@ -292,6 +295,8 @@ namespace EdgePad
                 var dev = new Dev { Path = path, Pp = pp };
                 ReadRanges(pp, caps, dev);
                 _devs[path] = dev;
+                string vp = ExtractVidPid(path);
+                if (!string.IsNullOrEmpty(vp)) _touchpadVidPids.Add(vp);
 
                 if (DeviceLog != null)
                     DeviceLog("新增触摸板 " + ShortPath(path) + " 量程 " + dev.MaxX + "×" + dev.MaxY
@@ -480,6 +485,71 @@ namespace EdgePad
             return (x == 0 || x >= maxX) && (y == 0 || y >= maxY);
         }
 
+        /// <summary>提取设备路径中的 VID_xxxx&amp;PID_yyyy 片段（大写，提取不到返回 null）。</summary>
+        internal static string ExtractVidPid(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            int v = path.IndexOf("vid_", StringComparison.OrdinalIgnoreCase);
+            if (v < 0 || v + 8 > path.Length) return null;
+            int p = path.IndexOf("pid_", v, StringComparison.OrdinalIgnoreCase);
+            if (p < 0 || p + 8 > path.Length) return null;
+            return (path.Substring(v, 8) + "&" + path.Substring(p, 8)).ToUpperInvariant();
+        }
+
+        /// <summary>
+        /// 判定一条 RIM_TYPEMOUSE 报文是否来自真正的外接物理鼠标（而非触控板驱动合成/虚拟/触摸提升鼠标）。
+        /// 精密触控板驱动合成的鼠标报文往往也带非零 hDevice，若误放行会导致全屏触控模式下原生光标与 PT_TOUCH 互相拉扯抖动。
+        /// </summary>
+        internal static bool IsExternalPhysicalMouse(
+            IntPtr hDevice,
+            string mousePath,
+            ushort rawMouseFlags,
+            uint rawMouseExtraInfo,
+            IEnumerable<string> touchpadVidPids)
+        {
+            if (hDevice == IntPtr.Zero) return false;
+            // MOUSE_MOVE_ABSOLUTE (0x01)：绝对定位设备/虚拟注入，不是普通物理鼠标
+            if ((rawMouseFlags & 0x0001) != 0) return false;
+            // MI_WP_SIGNATURE (0xFF515700)：由触屏/笔/精密触控板提升而来的合成鼠标事件
+            if ((rawMouseExtraInfo & 0xFFFFFF00u) == 0xFF515700u) return false;
+            if (string.IsNullOrEmpty(mousePath)) return false;
+
+            // 虚拟根设备、远程桌面鼠标、内置 ACPI/PS2 触控板接口（如 PNP0F13）均非外接物理鼠标
+            if (mousePath.IndexOf("ROOT#", StringComparison.OrdinalIgnoreCase) >= 0
+                || mousePath.IndexOf("RDP_MOU", StringComparison.OrdinalIgnoreCase) >= 0
+                || mousePath.IndexOf("ACPI#", StringComparison.OrdinalIgnoreCase) >= 0
+                || mousePath.IndexOf("PNP0F13", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+
+            // 与已登记的精密触控板共享同一 VID&PID（触控板自身暴露的 HID 鼠标集合）
+            string vp = ExtractVidPid(mousePath);
+            if (!string.IsNullOrEmpty(vp) && touchpadVidPids != null)
+            {
+                foreach (var tvp in touchpadVidPids)
+                {
+                    if (string.Equals(vp, tvp, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        private bool IsExternalMouseDevice(IntPtr hDevice, ushort rawMouseFlags, uint rawMouseExtraInfo)
+        {
+            if (hDevice == IntPtr.Zero) return false;
+            if ((rawMouseFlags & 0x0001) != 0) return false;
+            if ((rawMouseExtraInfo & 0xFFFFFF00u) == 0xFF515700u) return false;
+
+            bool cached;
+            if (_externalMouseCache.TryGetValue(hDevice, out cached)) return cached;
+
+            string path = PathOfDevice(hDevice);
+            bool ok = IsExternalPhysicalMouse(hDevice, path, 0, 0, _touchpadVidPids);
+            if (_externalMouseCache.Count > 32) _externalMouseCache.Clear();
+            _externalMouseCache[hDevice] = ok;
+            return ok;
+        }
+
         /// <summary>
         /// 判定一条 RIM_TYPEKEYBOARD 报文是否来自物理硬件键盘。
         /// SendInput / keybd_event 注入的合成按键其 hDevice 恒为 IntPtr.Zero，
@@ -518,9 +588,13 @@ namespace EdgePad
             var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
             if (hdr.dwType == 0)
             {
-                // RIM_TYPEMOUSE：仅在全屏触控开启时识别外接物理鼠标（非零硬件句柄）并放行
-                if (AbsoluteTouchMode.On && hdr.hDevice != IntPtr.Zero)
-                    ClickSuppressor.NotifyExternalMouse(Environment.TickCount64);
+                // RIM_TYPEMOUSE：仅在全屏触控开启时识别真正的外接物理鼠标并放行（排除触控板自身合成鼠标与触摸提升事件）
+                if (AbsoluteTouchMode.On && hdr.hDevice != IntPtr.Zero && size >= hdrSz + (uint)Marshal.SizeOf(typeof(Native.RAWMOUSE)))
+                {
+                    var rm = (Native.RAWMOUSE)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + hdrSz), typeof(Native.RAWMOUSE));
+                    if (IsExternalMouseDevice(hdr.hDevice, rm.usFlags, rm.ulExtraInformation))
+                        ClickSuppressor.NotifyExternalMouse(Environment.TickCount64);
+                }
                 return 0;
             }
             if (hdr.dwType == 1)

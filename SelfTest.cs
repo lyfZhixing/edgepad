@@ -2362,6 +2362,63 @@ namespace EdgePad
                     && TouchpadSource.IsPhysicalKeyboardInput(new IntPtr(0x1234));
             }, "SendInput 合成按键（如左边缘调音量）会误触发 TypingGuard 导致解除光标冻结");
 
+            CheckBool(sb, "全屏触控外接鼠标识别：拒绝触控板自身/虚拟/触摸提升鼠标，放行真实外接鼠标", () =>
+            {
+                var tpVidPids = new[] { "VID_04F3&PID_3128" };
+                IntPtr h = new IntPtr(0x2345);
+                bool rejectZero = !TouchpadSource.IsExternalPhysicalMouse(IntPtr.Zero, @"\\?\HID#VID_046D&PID_C52B#1", 0, 0, tpVidPids);
+                bool rejectSameVidPid = !TouchpadSource.IsExternalPhysicalMouse(h, @"\\?\HID#VID_04F3&PID_3128&MI_01#1", 0, 0, tpVidPids);
+                bool rejectRoot = !TouchpadSource.IsExternalPhysicalMouse(h, @"\\?\ROOT#RDP_MOU#0000", 0, 0, tpVidPids);
+                bool rejectAcpi = !TouchpadSource.IsExternalPhysicalMouse(h, @"\\?\ACPI#PNP0F13#0", 0, 0, tpVidPids);
+                bool rejectAbs = !TouchpadSource.IsExternalPhysicalMouse(h, @"\\?\HID#VID_046D&PID_C52B#1", 0x0001, 0, tpVidPids);
+                bool rejectTouchSig = !TouchpadSource.IsExternalPhysicalMouse(h, @"\\?\HID#VID_046D&PID_C52B#1", 0, 0xFF515702u, tpVidPids);
+                bool allowExternal = TouchpadSource.IsExternalPhysicalMouse(h, @"\\?\HID#VID_046D&PID_C52B&MI_00#1", 0, 0, tpVidPids);
+                return rejectZero && rejectSameVidPid && rejectRoot && rejectAcpi && rejectAbs && rejectTouchSig && allowExternal;
+            }, "触控板自身或触摸提升的 RIM_TYPEMOUSE 若被误判为外接鼠标，会导致全屏触控下原生光标与 PT_TOUCH 互殴抖动");
+
+            CheckBool(sb, "全屏触控多屏枚举与锁定目标解析：默认主屏且 screen:0 返回合法矩形", () =>
+            {
+                var mons = AbsoluteTouchMode.GetMonitors();
+                if (mons == null || mons.Count < 1) return false;
+                var s = Settings.CreateDefault();
+                bool defPrimary = string.Equals(s.AbsTouchTarget, "primary", StringComparison.OrdinalIgnoreCase);
+                s.AbsTouchTarget = "screen:0";
+                bool isWin;
+                var rc = AbsoluteTouchMode.ResolveTargetRect(s, out isWin);
+                return defPrimary && !isWin
+                    && rc.Left == mons[0].Bounds.Left && rc.Top == mons[0].Bounds.Top
+                    && rc.Right == mons[0].Bounds.Right && rc.Bottom == mons[0].Bounds.Bottom;
+            }, "多屏枚举或指定显示器锁定异常");
+
+            CheckBool(sb, "欧洲/ISO 键盘 Oem102 键码往返解析", () =>
+            {
+                return KeyNames.Of(0xE2) == "Oem102" && KeyNames.Vk("Oem102") == 0xE2;
+            }, "Oem102 (0xE2) 未录入键名表");
+
+            CheckBool(sb, "全屏触控开启确认回调：拒绝时阻止开启且不触发 dryRun 拦截", () =>
+            {
+                var prev = AbsoluteTouchMode.ConfirmEnable;
+                try
+                {
+                    AbsoluteTouchMode.Set(false, "重置", dryRun: true);
+                    int calls = 0;
+                    AbsoluteTouchMode.ConfirmEnable = r => { calls++; return false; };
+                    AbsoluteTouchMode.Set(true, "测试拒绝", dryRun: false);
+                    bool blocked = !AbsoluteTouchMode.On && calls == 1;
+
+                    // dryRun 自检路径不受弹窗确认阻塞
+                    AbsoluteTouchMode.Set(true, "测试dryRun", dryRun: true);
+                    bool dryOk = AbsoluteTouchMode.On && calls == 1;
+                    AbsoluteTouchMode.Set(false, "清理", dryRun: true);
+                    return blocked && dryOk;
+                }
+                finally
+                {
+                    AbsoluteTouchMode.ConfirmEnable = prev;
+                    AbsoluteTouchMode.Set(false, "恢复", dryRun: true);
+                }
+            }, "全屏触控开启确认回调未按预期拦截或误拦 dryRun");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());

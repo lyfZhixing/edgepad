@@ -63,7 +63,7 @@ namespace EdgePad
             Add("Slash", 0xBF); Add("Semicolon", 0xBA);
             Add("Quote", 0xDE); Add("LBracket", 0xDB);
             Add("RBracket", 0xDD); Add("Backslash", 0xDC);
-            Add("Tilde", 0xC0);
+            Add("Tilde", 0xC0); Add("Oem102", 0xE2);
 
             // 媒体与系统键
             Add("PrintScreen", 0x2C); Add("PrtSc", 0x2C); Add("PrtScn", 0x2C); Add("Snapshot", 0x2C);

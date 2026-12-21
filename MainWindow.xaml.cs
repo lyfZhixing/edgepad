@@ -103,6 +103,7 @@ namespace EdgePad
             NumpadMode.Changed += OnNumpadModeChanged;
             NumpadMode.StateUpdated += OnNumpadStateUpdated;
             NumpadMode.KeyCommitted += OnNumpadKeyCommitted;
+            AbsoluteTouchMode.ConfirmEnable = OnConfirmAbsTouchEnable;
             AbsoluteTouchMode.Changed += OnAbsTouchModeChanged;
             AbsoluteTouchMode.VisualUpdated += OnAbsTouchVisualUpdated;
             AbsoluteTouchMode.ActionFeedback += OnAbsTouchFeedback;
@@ -624,6 +625,40 @@ namespace EdgePad
             }
         }
 
+        private bool _confirmingAbsTouch;
+
+        private bool OnConfirmAbsTouchEnable(string reason)
+        {
+            if (_engine != null && _engine.S != null && _engine.S.AbsTouchWarningDismissed)
+                return true;
+            if (_confirmingAbsTouch) return false;
+
+            Func<bool> ask = () =>
+            {
+                if (_confirmingAbsTouch) return false;
+                _confirmingAbsTouch = true;
+                try
+                {
+                    bool dismiss;
+                    bool ok = ActionDialog.ConfirmAbsoluteTouchEnable(this, _engine.S.AbsTouchHotkey, out dismiss);
+                    if (ok && dismiss)
+                    {
+                        _engine.S.AbsTouchWarningDismissed = true;
+                        _engine.S.Save();
+                    }
+                    if (!ok) LogTrace("已取消开启全屏触控（" + (reason ?? "用户取消") + "）");
+                    return ok;
+                }
+                finally
+                {
+                    _confirmingAbsTouch = false;
+                }
+            };
+
+            if (Dispatcher.CheckAccess()) return ask();
+            return Dispatcher.Invoke(ask);
+        }
+
         private void SyncAbsTouchHotkey()
         {
             if (_mainHwnd == IntPtr.Zero) return;
@@ -911,6 +946,7 @@ namespace EdgePad
             try { NumpadMode.Set(false); } catch { }
             try { NumpadOverlay.HideOverlay(); } catch { }
             try { Microsoft.Win32.SystemEvents.SessionSwitch -= OnSessionSwitch; } catch { }
+            try { AbsoluteTouchMode.ConfirmEnable = null; } catch { }
             try { AbsoluteTouchMode.Changed -= OnAbsTouchModeChanged; } catch { }
             try { AbsoluteTouchMode.VisualUpdated -= OnAbsTouchVisualUpdated; } catch { }
             try { AbsoluteTouchMode.ActionFeedback -= OnAbsTouchFeedback; } catch { }
@@ -2407,7 +2443,11 @@ namespace EdgePad
                 IsChecked = AbsoluteTouchMode.On,
                 VerticalAlignment = VerticalAlignment.Center
             };
-            swMode.Checked += (s, e) => AbsoluteTouchMode.Set(true, "主界面开关");
+            swMode.Checked += (s, e) =>
+            {
+                AbsoluteTouchMode.Set(true, "主界面开关");
+                if (!AbsoluteTouchMode.On) swMode.IsChecked = false;
+            };
             swMode.Unchecked += (s, e) => AbsoluteTouchMode.Set(false, "主界面开关");
             DockPanel.SetDock(swMode, Dock.Right);
             toggleDock.Children.Add(swMode);
@@ -2445,32 +2485,42 @@ namespace EdgePad
 
             cfgStack.Children.Add(new TextBlock
             {
-                Text = "映射目标区域（切换为「当前活动窗口」可显著放大按钮命中面积）",
+                Text = "映射目标区域（多屏建议直接锁定指定显示器，避免跨屏跳动）",
                 Foreground = subBrush,
                 FontSize = 11.5,
                 Margin = new Thickness(0, 0, 0, 6)
             });
 
+            var monitors = AbsoluteTouchMode.GetMonitors();
+            var targetList = new List<(string Id, string Label)>();
+            if (monitors.Count > 1)
+            {
+                foreach (var m in monitors) targetList.Add((m.Id, m.Label));
+                targetList.Add(("window", "活动窗口"));
+                targetList.Add(("monitor", "跟随光标"));
+            }
+            else
+            {
+                targetList.Add(("primary", "主屏幕"));
+                targetList.Add(("window", "活动窗口"));
+                targetList.Add(("monitor", "当前屏幕"));
+            }
+
             var targetBar = new System.Windows.Controls.Primitives.UniformGrid
             {
-                Columns = 3,
+                Columns = monitors.Count > 1 ? 2 : 3,
                 Margin = new Thickness(0, 0, 0, 10)
             };
-            var targets = new (string Id, string Label)[]
+            string curTarget = string.IsNullOrEmpty(_engine.S.AbsTouchTarget) ? "primary" : _engine.S.AbsTouchTarget;
+            foreach (var t in targetList)
             {
-                ("monitor", "当前屏幕"),
-                ("window", "活动窗口"),
-                ("primary", "主屏幕")
-            };
-            string curTarget = string.IsNullOrEmpty(_engine.S.AbsTouchTarget) ? "monitor" : _engine.S.AbsTouchTarget;
-            foreach (var t in targets)
-            {
-                bool sel = string.Equals(curTarget, t.Id, StringComparison.OrdinalIgnoreCase);
+                bool sel = string.Equals(curTarget, t.Id, StringComparison.OrdinalIgnoreCase)
+                    || (monitors.Count > 1 && string.Equals(curTarget, "primary", StringComparison.OrdinalIgnoreCase) && t.Id == "screen:0");
                 var btn = new Button
                 {
                     Content = t.Label,
                     Padding = new Thickness(6, 5, 6, 5),
-                    Margin = new Thickness(2, 0, 2, 0),
+                    Margin = new Thickness(2, 2, 2, 2),
                     FontSize = 11.5,
                     Background = sel ? new SolidColorBrush(Color.FromRgb(0x16, 0x33, 0x2E)) : new SolidColorBrush(Color.FromRgb(0x12, 0x14, 0x1E)),
                     BorderBrush = sel ? new SolidColorBrush(Color.FromRgb(0x34, 0xD3, 0x99)) : cardBd,
