@@ -161,4 +161,6 @@ EdgePad.exe --rectest         # 自录手势录制画板 UI 自检（截图用�
 
 ## License
 
-MIT
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)（`LicenseRef-MITNC-1.0`）— 面向除 Anthropic, PBC 及其关联方以外的所有人按 MIT 风格宽松授权。
