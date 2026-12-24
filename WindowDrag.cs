@@ -277,9 +277,23 @@ namespace EdgePad
         {
             var cls = new StringBuilder(128);
             Native.GetClassNameW(h, cls, cls.Capacity);
-            string n = cls.ToString();
-            return n == "Progman" || n == "WorkerW" || n == "Shell_TrayWnd"
-                || n == "Shell_SecondaryTrayWnd" || n == "Windows.UI.Core.CoreWindow";
+            return IsSystemWindowClass(cls.ToString());
+        }
+
+        /// <summary>判定窗口类名是否属于桌面、任务栏、任务视图等不可拖动的系统宿主窗口。</summary>
+        internal static bool IsSystemWindowClass(string className)
+        {
+            if (string.IsNullOrEmpty(className)) return false;
+            return className == "Progman"
+                || className == "WorkerW"
+                || className == "Shell_TrayWnd"
+                || className == "Shell_SecondaryTrayWnd"
+                || className == "Windows.UI.Core.CoreWindow"
+                || className == "XamlExplorerHostIslandWindow"          // Win11 任务视图 / Alt+Tab / 系统 XAML 浮层
+                || className == "MultitaskingViewFrame"                 // Win10 任务视图 / Alt+Tab
+                || className == "ForegroundStaging"                     // 系统切换过渡宿主
+                || className == "TopLevelWindowForOverflowXamlIsland"   // Win11 任务栏溢出托盘
+                || className == "TaskListThumbnailWnd";                 // 任务栏缩略图预览
         }
 
         public static string ZoneName(SnapZone z)

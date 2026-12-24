@@ -560,6 +560,7 @@ namespace EdgePad
                 _mini.Pad.PalmOn = Pad.PalmOn;
                 _mini.Pad.PalmX0 = Pad.PalmX0;
                 _mini.Pad.PalmY0 = Pad.PalmY0;
+                _mini.Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
                 _mini.Pad.VideoPreview = VideoMode.On;
                 _mini.Pad.VideoBand = _engine.S.VideoBand;
                 _mini.Pad.VideoImmersive = _engine.S.VideoImmersive;
@@ -601,6 +602,7 @@ namespace EdgePad
                 ChkEnabled.IsChecked = on;      // 走 OnEnabledChanged 统一处理
                 _engine.S.Save();
             };
+            _tray.RestartAsAdminClicked += RestartAsAdministrator;
             _tray.ExitClicked += () => { _reallyExit = true; ExitApp(); };
             UpdateTrayState();
             _tray.SetVideoMode(VideoMode.On);
@@ -840,6 +842,43 @@ namespace EdgePad
             {
                 _tray.SetHudShown(_engine.S.HudVisible);
                 _tray.SetSoundOn(_engine.S.SoundFeedback);
+            }
+        }
+
+        private void RestartAsAdministrator()
+        {
+            if (Tray.IsAdministrator()) return;
+            try { _engine.S.Save(); } catch { }
+
+            string exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe))
+            {
+                try { exe = Process.GetCurrentProcess().MainModule?.FileName; } catch { }
+            }
+            if (string.IsNullOrEmpty(exe)) return;
+
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = exe,
+                    Arguments = IsVisible ? "--relaunch" : "--relaunch --tray",
+                    UseShellExecute = true,
+                    Verb = "runas"
+                };
+                Process.Start(psi);
+                LogTrace("正在以管理员身份重启 EdgePad…");
+                _reallyExit = true;
+                ExitApp();
+            }
+            catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                // 用户在 UAC 弹窗点击了「否」，保持当前普通进程继续运行
+                LogTrace("已取消以管理员身份重启");
+            }
+            catch (Exception ex)
+            {
+                LogTrace("以管理员身份重启失败：" + ex.Message);
             }
         }
 
@@ -1428,7 +1467,10 @@ namespace EdgePad
             Pad.PalmOn = _engine.S.PalmGuard;
             Pad.PalmX0 = _engine.S.PalmX0;
             Pad.PalmY0 = _engine.S.PalmY0;
+            if (_engine.S.ExtraPalmZones == null) _engine.S.ExtraPalmZones = new List<PalmZoneRect>();
+            Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
             ChkPalm.IsChecked = _engine.S.PalmGuard;
+            RebuildPalmZonesUi();
             Pad.BandsChanged -= OnBandsChanged;
             Pad.BandsChanged += OnBandsChanged;
             Pad.VideoBandChanged -= OnVideoBandChanged;
@@ -1445,6 +1487,7 @@ namespace EdgePad
             _engine.S.BandB = Pad.BandB;
             _engine.S.PalmX0 = Pad.PalmX0;
             _engine.S.PalmY0 = Pad.PalmY0;
+            RebuildPalmZonesUi();
         }
 
         private void OnVideoBandChanged()
@@ -1533,6 +1576,149 @@ namespace EdgePad
             _engine.S.PalmGuard = ChkPalm.IsChecked == true;
             Pad.PalmOn = _engine.S.PalmGuard;
             Pad.InvalidateVisual();
+            RebuildPalmZonesUi();
+            _engine.S.Save();
+        }
+
+        private void RebuildPalmZonesUi()
+        {
+            if (PalmZonesPanel == null) return;
+            PalmZonesPanel.Children.Clear();
+            PalmZonesPanel.Opacity = _engine.S.PalmGuard ? 1.0 : 0.45;
+            PalmZonesPanel.IsEnabled = _engine.S.PalmGuard;
+
+            if (_engine.S.ExtraPalmZones == null) _engine.S.ExtraPalmZones = new List<PalmZoneRect>();
+            var zones = _engine.S.ExtraPalmZones;
+
+            // 细粒度取舍开关：默认全屏蔽（手势 + 系统指针/点击），关闭则仅屏蔽 EdgePad 手势
+            // 使用 DockPanel 承载 CheckBox + TextBlock，避免 CheckBox 默认模板给 Content 无限宽度导致不换行截断
+            var blockRow = new DockPanel { Margin = new Thickness(0, 2, 0, 8) };
+            var chkBlockPtr = new CheckBox
+            {
+                IsChecked = _engine.S.PalmBlockPointer,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 1, 7, 0)
+            };
+            chkBlockPtr.Checked += (s, e) => { _engine.S.PalmBlockPointer = true; _engine.S.Save(); };
+            chkBlockPtr.Unchecked += (s, e) => { _engine.S.PalmBlockPointer = false; _engine.S.Save(); };
+            DockPanel.SetDock(chkBlockPtr, Dock.Left);
+            blockRow.Children.Add(chkBlockPtr);
+
+            var lblBlockPtr = new TextBlock
+            {
+                Text = "同时屏蔽系统指针移动与点击（关闭则仅屏蔽 EdgePad 手势）",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xC5, 0xCA, 0xDE)),
+                FontSize = 11.5,
+                TextWrapping = TextWrapping.Wrap,
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            lblBlockPtr.MouseLeftButtonUp += (s, e) => chkBlockPtr.IsChecked = !(chkBlockPtr.IsChecked == true);
+            blockRow.Children.Add(lblBlockPtr);
+            PalmZonesPanel.Children.Add(blockRow);
+
+            var addBar = new WrapPanel { Margin = new Thickness(0, 0, 0, zones.Count > 0 ? 6 : 0) };
+            Action<string, string, double, double, double, double> addQuickBtn = (label, name, x0, y0, x1, y1) =>
+            {
+                var btn = new Button
+                {
+                    Content = label,
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(8, 3, 8, 3),
+                    Margin = new Thickness(0, 0, 6, 4),
+                    FontSize = 11,
+                    IsEnabled = zones.Count < 6
+                };
+                btn.Click += (s, e) =>
+                {
+                    if (zones.Count >= 6) return;
+                    var z = new PalmZoneRect { Name = name, X0 = x0, Y0 = y0, X1 = x1, Y1 = y1, Enabled = true };
+                    z.Normalize();
+                    zones.Add(z);
+                    Pad.ExtraPalmZones = zones;
+                    Pad.InvalidateVisual();
+                    _engine.S.Save();
+                    RebuildPalmZonesUi();
+                };
+                addBar.Children.Add(btn);
+            };
+
+            addQuickBtn("+ 左上角", "左上防误触", 0.0, 0.0, 0.24, 0.30);
+            addQuickBtn("+ 右上角", "右上防误触", 0.76, 0.0, 1.0, 0.30);
+            addQuickBtn("+ 左下角", "左下防误触", 0.0, 0.70, 0.24, 1.0);
+            addQuickBtn("+ 自定义", "自定义防误触", 0.35, 0.0, 0.65, 0.22);
+            PalmZonesPanel.Children.Add(addBar);
+
+            for (int i = 0; i < zones.Count; i++)
+            {
+                int idx = i;
+                var z = zones[idx];
+                if (z == null) continue;
+
+                var rowCard = new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x23, 0x27, 0x3A)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(7),
+                    Padding = new Thickness(8, 5, 6, 5),
+                    Margin = new Thickness(0, 0, 0, 4)
+                };
+                var dp = new DockPanel();
+
+                var btnDel = new Button
+                {
+                    Content = "删除",
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    FontSize = 10.5,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71)),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                btnDel.Click += (s, e) =>
+                {
+                    if (idx >= 0 && idx < zones.Count)
+                    {
+                        zones.RemoveAt(idx);
+                        Pad.ExtraPalmZones = zones;
+                        Pad.InvalidateVisual();
+                        _engine.S.Save();
+                        RebuildPalmZonesUi();
+                    }
+                };
+                DockPanel.SetDock(btnDel, Dock.Right);
+                dp.Children.Add(btnDel);
+
+                var chk = new CheckBox
+                {
+                    IsChecked = z.Enabled,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0)
+                };
+                chk.Checked += (s, e) => { z.Enabled = true; Pad.InvalidateVisual(); _engine.S.Save(); };
+                chk.Unchecked += (s, e) => { z.Enabled = false; Pad.InvalidateVisual(); _engine.S.Save(); };
+                DockPanel.SetDock(chk, Dock.Left);
+                dp.Children.Add(chk);
+
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                info.Children.Add(new TextBlock
+                {
+                    Text = string.IsNullOrWhiteSpace(z.Name) ? ("自定义区 " + (idx + 1)) : z.Name,
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24)),
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.Medium
+                });
+                info.Children.Add(new TextBlock
+                {
+                    Text = "X " + Math.Round(z.X0 * 100) + "%~" + Math.Round(z.X1 * 100) + "% · Y "
+                         + Math.Round(z.Y0 * 100) + "%~" + Math.Round(z.Y1 * 100) + "%",
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0x82, 0x9C)),
+                    FontSize = 10.5
+                });
+                dp.Children.Add(info);
+
+                rowCard.Child = dp;
+                PalmZonesPanel.Children.Add(rowCard);
+            }
         }
 
         private void OnReset(object sender, RoutedEventArgs e)

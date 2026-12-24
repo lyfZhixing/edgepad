@@ -25,6 +25,7 @@ namespace EdgePad
         // 右下角常驻防误触区（归一化）
         public bool PalmOn = true;
         public double PalmX0 = 0.72, PalmY0 = 0.62;
+        public List<PalmZoneRect> ExtraPalmZones;
 
         public double PadAspect = 1800.0 / 1275.0;
         public bool ShowTrails = true;
@@ -39,6 +40,7 @@ namespace EdgePad
         private Rect _pad;
         private int _drag = -1;
         private int _hover = -1;
+        private double _moveGrabOffX, _moveGrabOffY, _moveZoneW, _moveZoneH;
 
         private static readonly Brush PadStroke = NewBrush(0xFF, 0x2F, 0x33, 0x4A);
         private static readonly Brush GridBrush = NewBrush(0x13, 0xFF, 0xFF, 0xFF);
@@ -248,7 +250,7 @@ namespace EdgePad
                 DrawCenteredLabel(dc, "进度 / 暂停", new Point(cx, _pad.Bottom - bb * 0.5), 9.5, VideoAccentText);
             }
 
-            // 右下角常驻防误触区（视频模式预览时自动放行右边缘/BR，不叠加遮挡）
+            // 右下角常驻防误触区 + 用户自定义防误触区（视频模式预览时自动放行右边缘/BR，不叠加遮挡）
             if (PalmOn && !VideoPreview)
             {
                 var pz = new Rect(_pad.X + _pad.Width * PalmX0, _pad.Y + _pad.Height * PalmY0,
@@ -261,6 +263,29 @@ namespace EdgePad
                 dc.DrawRectangle(PalmFill, palmPen, pz);
                 if (pz.Width >= 56 && pz.Height >= 24)
                     DrawLabel(dc, "常驻防误触", new Point(pz.X + 7, pz.Y + 5), 10.5, PalmLabel);
+
+                if (ExtraPalmZones != null)
+                {
+                    for (int i = 0; i < ExtraPalmZones.Count; i++)
+                    {
+                        var ez = ExtraPalmZones[i];
+                        if (ez == null || !ez.Enabled) continue;
+                        var r = new Rect(
+                            _pad.X + _pad.Width * ez.X0,
+                            _pad.Y + _pad.Height * ez.Y0,
+                            Math.Max(1, _pad.Width * (ez.X1 - ez.X0)),
+                            Math.Max(1, _pad.Height * (ez.Y1 - ez.Y0)));
+                        int baseId = 100 + i * 5;
+                        bool ezHot = hot >= baseId && hot < baseId + 5;
+                        var ezPen = new Pen(ezHot ? PalmEdgeHot : PalmEdge, ezHot ? 2.0 : 1.35)
+                        {
+                            DashStyle = new DashStyle(new double[] { 4, 3 }, 0)
+                        };
+                        dc.DrawRectangle(PalmFill, ezPen, r);
+                        if (r.Width >= 44 && r.Height >= 20)
+                            DrawLabel(dc, string.IsNullOrWhiteSpace(ez.Name) ? "防误触" : ez.Name, new Point(r.X + 6, r.Y + 4), 10.0, PalmLabel);
+                    }
+                }
             }
             }
 
@@ -416,6 +441,25 @@ namespace EdgePad
             double ty = _pad.Y + _pad.Height * curT;
             double by = _pad.Bottom - _pad.Height * curB;
 
+            if (!VideoPreview && PalmOn && ExtraPalmZones != null)
+            {
+                for (int i = ExtraPalmZones.Count - 1; i >= 0; i--)
+                {
+                    var ez = ExtraPalmZones[i];
+                    if (ez == null || !ez.Enabled) continue;
+                    double x0 = _pad.X + _pad.Width * ez.X0;
+                    double y0 = _pad.Y + _pad.Height * ez.Y0;
+                    double x1 = _pad.X + _pad.Width * ez.X1;
+                    double y1 = _pad.Y + _pad.Height * ez.Y1;
+                    int baseId = 100 + i * 5;
+                    // 四条边随时可调（贴边时也能直接往内拖回）
+                    if (Math.Abs(p.X - x0) <= tol && p.Y >= y0 - tol && p.Y <= y1 + tol) return baseId + 0;
+                    if (Math.Abs(p.X - x1) <= tol && p.Y >= y0 - tol && p.Y <= y1 + tol) return baseId + 2;
+                    if (Math.Abs(p.Y - y0) <= tol && p.X >= x0 - tol && p.X <= x1 + tol) return baseId + 1;
+                    if (Math.Abs(p.Y - y1) <= tol && p.X >= x0 - tol && p.X <= x1 + tol) return baseId + 3;
+                }
+            }
+
             double pzx = _pad.X + _pad.Width * PalmX0;
             double pzy = _pad.Y + _pad.Height * PalmY0;
 
@@ -426,6 +470,22 @@ namespace EdgePad
             if (Math.Abs(p.X - rx) <= tol && p.Y >= _pad.Top && p.Y <= _pad.Bottom) return 2;
             if (Math.Abs(p.Y - ty) <= tol && p.X >= _pad.Left && p.X <= _pad.Right) return 1;
             if (Math.Abs(p.Y - by) <= tol && p.X >= _pad.Left && p.X <= _pad.Right) return 3;
+
+            // 命中自定义防误触区内部：支持整体拖动位置
+            if (!VideoPreview && PalmOn && ExtraPalmZones != null)
+            {
+                for (int i = ExtraPalmZones.Count - 1; i >= 0; i--)
+                {
+                    var ez = ExtraPalmZones[i];
+                    if (ez == null || !ez.Enabled) continue;
+                    double x0 = _pad.X + _pad.Width * ez.X0;
+                    double y0 = _pad.Y + _pad.Height * ez.Y0;
+                    double x1 = _pad.X + _pad.Width * ez.X1;
+                    double y1 = _pad.Y + _pad.Height * ez.Y1;
+                    if (p.X >= x0 && p.X <= x1 && p.Y >= y0 && p.Y <= y1)
+                        return 100 + i * 5 + 4;
+                }
+            }
             return -1;
         }
 
@@ -448,14 +508,44 @@ namespace EdgePad
                     return;
                 }
 
-                switch (_drag)
+                if (_drag >= 100 && ExtraPalmZones != null)
                 {
-                    case 0: BandL = ClampBand((p.X - _pad.X) / Math.Max(1, _pad.Width)); break;
-                    case 2: BandR = ClampBand((_pad.Right - p.X) / Math.Max(1, _pad.Width)); break;
-                    case 1: BandT = ClampBand((p.Y - _pad.Y) / Math.Max(1, _pad.Height)); break;
-                    case 3: BandB = ClampBand((_pad.Bottom - p.Y) / Math.Max(1, _pad.Height)); break;
-                    case 4: PalmY0 = Math.Min(0.95, Math.Max(0.05, (p.Y - _pad.Y) / Math.Max(1, _pad.Height))); break;
-                    case 5: PalmX0 = Math.Min(0.95, Math.Max(0.05, (p.X - _pad.X) / Math.Max(1, _pad.Width))); break;
+                    int idx = (_drag - 100) / 5;
+                    int part = (_drag - 100) % 5;
+                    if (idx >= 0 && idx < ExtraPalmZones.Count && ExtraPalmZones[idx] != null)
+                    {
+                        var ez = ExtraPalmZones[idx];
+                        double nx = Math.Min(1.0, Math.Max(0.0, (p.X - _pad.X) / Math.Max(1, _pad.Width)));
+                        double ny = Math.Min(1.0, Math.Max(0.0, (p.Y - _pad.Y) / Math.Max(1, _pad.Height)));
+                        switch (part)
+                        {
+                            case 0: ez.X0 = Math.Min(ez.X1 - 0.06, Math.Max(0.0, nx)); break;
+                            case 1: ez.Y0 = Math.Min(ez.Y1 - 0.06, Math.Max(0.0, ny)); break;
+                            case 2: ez.X1 = Math.Max(ez.X0 + 0.06, Math.Min(1.0, nx)); break;
+                            case 3: ez.Y1 = Math.Max(ez.Y0 + 0.06, Math.Min(1.0, ny)); break;
+                            case 4:
+                                double newX0 = Math.Max(0.0, Math.Min(1.0 - _moveZoneW, nx - _moveGrabOffX));
+                                double newY0 = Math.Max(0.0, Math.Min(1.0 - _moveZoneH, ny - _moveGrabOffY));
+                                ez.X0 = newX0;
+                                ez.Y0 = newY0;
+                                ez.X1 = newX0 + _moveZoneW;
+                                ez.Y1 = newY0 + _moveZoneH;
+                                break;
+                        }
+                        ez.Normalize();
+                    }
+                }
+                else
+                {
+                    switch (_drag)
+                    {
+                        case 0: BandL = ClampBand((p.X - _pad.X) / Math.Max(1, _pad.Width)); break;
+                        case 2: BandR = ClampBand((_pad.Right - p.X) / Math.Max(1, _pad.Width)); break;
+                        case 1: BandT = ClampBand((p.Y - _pad.Y) / Math.Max(1, _pad.Height)); break;
+                        case 3: BandB = ClampBand((_pad.Bottom - p.Y) / Math.Max(1, _pad.Height)); break;
+                        case 4: PalmY0 = Math.Min(0.95, Math.Max(0.05, (p.Y - _pad.Y) / Math.Max(1, _pad.Height))); break;
+                        case 5: PalmX0 = Math.Min(0.95, Math.Max(0.05, (p.X - _pad.X) / Math.Max(1, _pad.Width))); break;
+                    }
                 }
 
                 InvalidateVisual();
@@ -469,9 +559,10 @@ namespace EdgePad
                 _hover = hit;
                 InvalidateVisual();
             }
-            Cursor = hit == 0 || hit == 2 || hit == 5 ? Cursors.SizeWE
-                   : hit == 1 || hit == 3 || hit == 4 ? Cursors.SizeNS
-                   : Cursors.Arrow;
+            bool isMove = hit >= 100 && ((hit - 100) % 5 == 4);
+            bool isWe = hit == 0 || hit == 2 || hit == 5 || (hit >= 100 && ((hit - 100) % 5 == 0 || (hit - 100) % 5 == 2));
+            bool isNs = hit == 1 || hit == 3 || hit == 4 || (hit >= 100 && ((hit - 100) % 5 == 1 || (hit - 100) % 5 == 3));
+            Cursor = isMove ? Cursors.SizeAll : isWe ? Cursors.SizeWE : isNs ? Cursors.SizeNS : Cursors.Arrow;
         }
 
         protected override void OnMouseLeave(MouseEventArgs e)
@@ -484,7 +575,22 @@ namespace EdgePad
 
         protected override void OnMouseLeftButtonDown(MouseButtonEventArgs e)
         {
-            _drag = HitLine(e.GetPosition(this));
+            var p = e.GetPosition(this);
+            _drag = HitLine(p);
+            if (_drag >= 100 && (_drag - 100) % 5 == 4 && ExtraPalmZones != null && _pad.Width >= 1 && _pad.Height >= 1)
+            {
+                int idx = (_drag - 100) / 5;
+                if (idx >= 0 && idx < ExtraPalmZones.Count && ExtraPalmZones[idx] != null)
+                {
+                    var ez = ExtraPalmZones[idx];
+                    double nx = Math.Min(1.0, Math.Max(0.0, (p.X - _pad.X) / _pad.Width));
+                    double ny = Math.Min(1.0, Math.Max(0.0, (p.Y - _pad.Y) / _pad.Height));
+                    _moveGrabOffX = nx - ez.X0;
+                    _moveGrabOffY = ny - ez.Y0;
+                    _moveZoneW = Math.Max(0.06, ez.X1 - ez.X0);
+                    _moveZoneH = Math.Max(0.06, ez.Y1 - ez.Y0);
+                }
+            }
             if (_drag >= 0) { CaptureMouse(); InvalidateVisual(); }
         }
 

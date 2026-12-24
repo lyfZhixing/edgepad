@@ -145,7 +145,17 @@ namespace EdgePad
                     return false;
             }
             // 右下角常驻防误触区
-            return nx >= S.PalmX0 && ny >= S.PalmY0;
+            if (nx >= S.PalmX0 && ny >= S.PalmY0) return true;
+            // 用户自定义额外防误触区（如左上角、右上角等）
+            if (S.ExtraPalmZones != null)
+            {
+                for (int i = 0; i < S.ExtraPalmZones.Count; i++)
+                {
+                    var z = S.ExtraPalmZones[i];
+                    if (z != null && z.Contains(nx, ny)) return true;
+                }
+            }
+            return false;
         }
         // 轻点链：zone 是 "L/R/T/B"（边缘）或 "TL/TR/BL/BR"（角落）
         private string _tapZone;
@@ -349,12 +359,12 @@ namespace EdgePad
                     t = new PalmTrack();
                     _palm[c.Id] = t;
 
-                    // 右下角常驻：起手就判手掌，不等静止、也不因移动而撤销
+                    // 常驻防误触区（右下角或自定义防误触区）：起手就判手掌，不等静止、也不因移动而撤销
                     if (InPalmZone(nx, ny))
                     {
                         t.Palm = true;
                         Reset();
-                        Trace?.Invoke("防误触：触点 " + c.Id + " 起手在右下角，常驻忽略");
+                        Trace?.Invoke("防误触：触点 " + c.Id + " 起手在防误触区，常驻忽略");
                     }
                 }
             }
@@ -380,6 +390,11 @@ namespace EdgePad
                 PalmTrack t;
                 if (_palm.TryGetValue(c.Id, out t) && t.Palm) continue;
                 kept.Add(c);
+            }
+            // 当板上全部触点都落在防误触区内（没有其它正常手指在操作）时，按开关决定是否同步拦截系统原生光标移动与点击
+            if (!DryRun && S.PalmBlockPointer && kept.Count == 0)
+            {
+                ClickSuppressor.FreezePointer(120);
             }
             return kept;
         }

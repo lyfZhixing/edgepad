@@ -31,7 +31,21 @@ namespace EdgePad
         public event Action HudClicked;
         public event Action SoundClicked;
         public event Action EnabledToggled;
+        public event Action RestartAsAdminClicked;
         public event Action ExitClicked;
+
+        internal static bool IsAdministrator()
+        {
+            try
+            {
+                using (var id = System.Security.Principal.WindowsIdentity.GetCurrent())
+                {
+                    var principal = new System.Security.Principal.WindowsPrincipal(id);
+                    return principal.IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch { return false; }
+        }
 
         public Tray(bool enabled, bool miniShown, bool autoUpdate, bool hudShown = false, bool soundOn = true)
         {
@@ -90,6 +104,16 @@ namespace EdgePad
             menu.Items.Add(_absTouch);
             menu.Items.Add(_sound);
             menu.Items.Add(new WF.ToolStripSeparator());
+            bool isAdmin = IsAdministrator();
+            var adminItem = new WF.ToolStripMenuItem(
+                isAdmin ? "已以管理员身份运行" : "以管理员身份重启",
+                null,
+                (s, e) => { var h = RestartAsAdminClicked; if (h != null) h(); })
+            {
+                Enabled = !isAdmin,
+                Checked = isAdmin
+            };
+            menu.Items.Add(adminItem);
             menu.Items.Add(new WF.ToolStripMenuItem("退出 EdgePad", null, (s, e) => { var h = ExitClicked; if (h != null) h(); }));
 
             _normalIcon = LoadIcon();

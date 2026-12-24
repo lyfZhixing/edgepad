@@ -176,6 +176,37 @@ namespace EdgePad
         }
     }
 
+    public sealed class PalmZoneRect
+    {
+        public string Name { get; set; } = "防误触区";
+        public double X0 { get; set; } = 0.0;
+        public double Y0 { get; set; } = 0.0;
+        public double X1 { get; set; } = 0.24;
+        public double Y1 { get; set; } = 0.30;
+        public bool Enabled { get; set; } = true;
+
+        public PalmZoneRect Clone()
+        {
+            return new PalmZoneRect { Name = Name, X0 = X0, Y0 = Y0, X1 = X1, Y1 = Y1, Enabled = Enabled };
+        }
+
+        public bool Contains(double nx, double ny)
+        {
+            return Enabled && nx >= X0 && nx <= X1 && ny >= Y0 && ny <= Y1;
+        }
+
+        public void Normalize()
+        {
+            if (string.IsNullOrWhiteSpace(Name)) Name = "防误触区";
+            if (double.IsNaN(X0)) X0 = 0; if (double.IsNaN(Y0)) Y0 = 0;
+            if (double.IsNaN(X1)) X1 = 0.24; if (double.IsNaN(Y1)) Y1 = 0.30;
+            X0 = Math.Max(0.0, Math.Min(0.94, X0));
+            Y0 = Math.Max(0.0, Math.Min(0.94, Y0));
+            X1 = Math.Max(X0 + 0.06, Math.Min(1.0, X1));
+            Y1 = Math.Max(Y0 + 0.06, Math.Min(1.0, Y1));
+        }
+    }
+
     public sealed class Settings
     {
         public double BandL { get; set; } = 0.10;
@@ -216,9 +247,11 @@ namespace EdgePad
         public string LastTab { get; set; } = "edge";
         public bool PalmGuard { get; set; } = true;
 
-        // 常驻防误触区：右下角（归一化，区域左上角到触控板右下角）
+        // 常驻防误触区：右下角默认区（归一化）+ 用户可自定义的额外防误触矩形区（如左上角/右上角）
         public double PalmX0 { get; set; } = 0.72;
         public double PalmY0 { get; set; } = 0.62;
+        public bool PalmBlockPointer { get; set; } = true;     // 防误触区是否同时屏蔽系统指针移动与点击（默认全屏蔽）
+        public List<PalmZoneRect> ExtraPalmZones { get; set; } = new List<PalmZoneRect>();
         public bool TypingGuard { get; set; } = true;
         public int TypingQuietMs { get; set; } = 400; // 键盘停下多久算“不在打字”
         public bool TypingPauseAll { get; set; } = true; // 打字期间暂停全部手势
@@ -348,6 +381,12 @@ namespace EdgePad
             if (s == null) return CreateDefault();
 
             if (s.Bindings == null) s.Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
+            if (s.ExtraPalmZones == null) s.ExtraPalmZones = new List<PalmZoneRect>();
+            for (int i = s.ExtraPalmZones.Count - 1; i >= 0; i--)
+            {
+                if (s.ExtraPalmZones[i] == null) s.ExtraPalmZones.RemoveAt(i);
+                else s.ExtraPalmZones[i].Normalize();
+            }
 
             // 迁移 1：右边缘双击默认改为“未设置”（v1）
             if (s.Schema < 1)

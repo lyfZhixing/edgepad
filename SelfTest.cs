@@ -2419,6 +2419,63 @@ namespace EdgePad
                 }
             }, "全屏触控开启确认回调未按预期拦截或误拦 dryRun");
 
+            CheckBool(sb, "任务视图宿主窗口禁止拖动（Win11 XamlExplorerHostIslandWindow / Win10 MultitaskingViewFrame）", () =>
+            {
+                return SystemWindowTarget.IsSystemWindowClass("XamlExplorerHostIslandWindow")
+                    && SystemWindowTarget.IsSystemWindowClass("MultitaskingViewFrame")
+                    && SystemWindowTarget.IsSystemWindowClass("ForegroundStaging")
+                    && !SystemWindowTarget.IsSystemWindowClass("Chrome_WidgetWin_1")
+                    && !SystemWindowTarget.IsSystemWindowClass("Notepad");
+            }, "任务视图系统窗口未被识别为不可拖动窗口");
+
+            CheckBool(sb, "自定义多防误触区：左上/右上区拦截生效、禁用放行且配置方案可往返", () =>
+            {
+                var eng = new Engine { DryRun = true };
+                long t = 10000;
+                eng.Clock = () => t;
+                eng.S = Settings.CreateDefault();
+                eng.S.PalmGuard = true;
+                eng.S.ExtraPalmZones.Add(new PalmZoneRect { Name = "左上防误触", X0 = 0.0, Y0 = 0.0, X1 = 0.24, Y1 = 0.30, Enabled = true });
+                eng.S.ExtraPalmZones.Add(new PalmZoneRect { Name = "右上防误触", X0 = 0.76, Y0 = 0.0, X1 = 1.0, Y1 = 0.30, Enabled = true });
+
+                int fired = 0;
+                eng.Fired += (k, sp) => fired++;
+
+                // 在左上角防误触区内模拟两次轻点（正常应触发 TL.tap2，启用防误触后必须被忽略）
+                for (int tap = 0; tap < 2; tap++)
+                {
+                    eng.OnSample(new List<Contact> { new Contact { Id = 1, X = 100, Y = 80 } }, 1, 1800, 1275);
+                    t += 40;
+                    eng.OnSample(new List<Contact>(), 0, 1800, 1275);
+                    t += 80;
+                }
+                bool blockedWhenEnabled = fired == 0;
+
+                // 关闭左上防误触区后，同样操作应正常触发 TL.tap2
+                eng.S.ExtraPalmZones[0].Enabled = false;
+                t += 600;
+                for (int tap = 0; tap < 2; tap++)
+                {
+                    eng.OnSample(new List<Contact> { new Contact { Id = 2, X = 100, Y = 80 } }, 1, 1800, 1275);
+                    t += 40;
+                    eng.OnSample(new List<Contact>(), 0, 1800, 1275);
+                    t += 80;
+                }
+                bool allowedWhenDisabled = fired > 0;
+
+                // GestureProfile 往返保留 ExtraPalmZones 与 PalmBlockPointer
+                eng.S.PalmBlockPointer = false;
+                var prof = GestureProfile.Parse(GestureProfile.FromSettings(eng.S).ToJson());
+                var dst = Settings.CreateDefault();
+                bool defBlockPtr = dst.PalmBlockPointer;
+                prof.ApplyTo(dst);
+                bool profileOk = defBlockPtr && !dst.PalmBlockPointer
+                    && dst.ExtraPalmZones != null && dst.ExtraPalmZones.Count == 2
+                    && dst.ExtraPalmZones[1].Name == "右上防误触";
+
+                return blockedWhenEnabled && allowedWhenDisabled && profileOk;
+            }, "自定义防误触区拦截或配置往返异常");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());

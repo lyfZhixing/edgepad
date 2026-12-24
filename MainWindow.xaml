@@ -321,13 +321,14 @@
                   </DockPanel>
                   <Border Height="1" Background="#1E2132" Margin="0,0,0,12"/>
 
-                  <DockPanel Margin="0,0,0,12">
+                  <DockPanel Margin="0,0,0,8">
                     <CheckBox x:Name="ChkPalm" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
                     <StackPanel Margin="0,0,10,0">
-                      <TextBlock Text="右下角常驻防误触区" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
-                      <TextBlock Text="忽略掌托误触触点（视频模式自动豁免）" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0"/>
+                      <TextBlock Text="常驻防误触区" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
+                      <TextBlock Text="优先级高于边缘/角落手势；默认含右下角，可添加左上/右上等自定义区并在预览图拖虚线调大小" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                   </DockPanel>
+                  <StackPanel x:Name="PalmZonesPanel" Margin="0,0,0,12"/>
                   <Border Height="1" Background="#1E2132" Margin="0,0,0,12"/>
 
                   <DockPanel Margin="0,0,0,12">
@@ -360,7 +361,7 @@
                       <CheckBox x:Name="ChkSound" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
                       <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="手势与圆盘提示音" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
-                        <TextBlock Text="手势触发、圆盘拨动与确认时播放短音" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0"/>
+                        <TextBlock Text="手势触发、圆盘拨动与确认时播放短音" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                       </StackPanel>
                     </DockPanel>
                     <Border Height="1" Background="#1E2132" Margin="0,0,0,12"/>
@@ -382,7 +383,7 @@
                       <CheckBox x:Name="ChkClick" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
                       <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="触控板点击分音" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
-                        <TextBlock Text="区分单击 / 双击 / 右键不同音调（物理鼠标静音）" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0"/>
+                        <TextBlock Text="区分单击 / 双击 / 右键不同音调（物理鼠标静音）" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                       </StackPanel>
                     </DockPanel>
                   </StackPanel>
@@ -397,7 +398,7 @@
                       <CheckBox x:Name="ChkHud" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
                       <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="手势速查表（HUD）" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
-                        <TextBlock Text="在屏幕边缘常驻轻量手势提示条" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0"/>
+                        <TextBlock Text="在屏幕边缘常驻轻量手势提示条" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                       </StackPanel>
                     </DockPanel>
                     <Border Height="1" Background="#1E2132" Margin="0,0,0,12"/>
@@ -406,7 +407,7 @@
                       <CheckBox x:Name="ChkShakeCursor" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
                       <StackPanel Margin="0,0,10,0">
                         <TextBlock Text="晃动放大光标" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
-                        <TextBlock Text="快速晃动鼠标/触控板时自动放大定位" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0"/>
+                        <TextBlock Text="快速晃动鼠标/触控板时自动放大定位" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                       </StackPanel>
                     </DockPanel>
                   </StackPanel>

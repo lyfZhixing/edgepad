@@ -6,13 +6,40 @@ namespace EdgePad
 {
     /// <summary>
     /// 屏幕亮度调节（后台线程合并写入，不阻塞 125Hz HID 报文线程）。
-    /// 优先走 DDC/CI（dxva2.dll，支持外接显示器及部分内置屏），失败时回退到 WMI（WmiMonitorBrightnessMethods，笔记本内置屏）。
+    /// 四级回退：
+    /// 1. DDC/CI（dxva2.dll，外接显示器及部分内置屏）；
+    /// 2. WMI（WmiMonitorBrightnessMethods，常规笔记本内置屏）；
+    /// 3. \\.\LCD 内核 IOCTL（IOCTL_VIDEO_QUERY/SET_DISPLAY_BRIGHTNESS）；
+    /// 4. Win32 Power API（powrprof.dll，适配 ThinkBook 16p 等独显直连模式下 WMI 缺失的笔记本内屏）。
     /// </summary>
     public static class Brightness
     {
         private const uint MONITOR_DEFAULTTONEAREST = 2;
         private const int StepPercent = 5;
         private const long CacheTtlMs = 2000;
+        private const uint IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS = 0x00230498u;
+        private const uint IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS = 0x0023049Cu;
+        private static readonly Guid GUID_VIDEO_SUBGROUP = new Guid("7516b95f-f776-4464-8c53-06167f40cc99");
+        private static readonly Guid GUID_VIDEO_BRIGHTNESS = new Guid("aded5e82-b909-4619-9949-f5d71dac0bcb");
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        private struct DISPLAY_BRIGHTNESS
+        {
+            public byte ucDisplayPolicy;   // 1 = AC, 2 = DC, 3 = Both
+            public byte ucACBrightness;
+            public byte ucDCBrightness;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SYSTEM_POWER_STATUS
+        {
+            public byte ACLineStatus;      // 0 = 电池(DC), 1 = 电源(AC), 255 = 未知
+            public byte BatteryFlag;       // 128 = 无内置电池（台式机）
+            public byte BatteryLifePercent;
+            public byte SystemStatusFlag;
+            public int BatteryLifeTime;
+            public int BatteryFullLifeTime;
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct PHYSICAL_MONITOR
@@ -39,6 +66,41 @@ namespace EdgePad
 
         [DllImport("dxva2.dll", SetLastError = true)]
         private static extern bool DestroyPhysicalMonitors(uint dwPhysicalMonitorArraySize, PHYSICAL_MONITOR[] pPhysicalMonitorArray);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DeviceIoControl(
+            Microsoft.Win32.SafeHandles.SafeFileHandle hDevice,
+            uint dwIoControlCode,
+            IntPtr lpInBuffer,
+            int nInBufferSize,
+            IntPtr lpOutBuffer,
+            int nOutBufferSize,
+            out int lpBytesReturned,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll")]
+        private static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS lpSystemPowerStatus);
+
+        [DllImport("kernel32.dll")]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerGetActiveScheme(IntPtr UserRootPowerKey, out IntPtr ActivePolicyGuid);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerReadACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint AcValueIndex);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerReadDCValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, out uint DcValueIndex);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerWriteACValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, uint AcValueIndex);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerWriteDCValueIndex(IntPtr RootPowerKey, ref Guid SchemeGuid, ref Guid SubGroupOfPowerSettingsGuid, ref Guid PowerSettingGuid, uint DcValueIndex);
+
+        [DllImport("powrprof.dll")]
+        private static extern uint PowerSetActiveScheme(IntPtr UserRootPowerKey, ref Guid SchemeGuid);
 
         private static readonly object Gate = new object();
         private static Thread _worker;
@@ -86,6 +148,18 @@ namespace EdgePad
                 backend = "WMI";
                 return true;
             }
+            if (TryGetLcdIoctl(out percent))
+            {
+                percent = Clamp(percent);
+                backend = "LCD-IOCTL";
+                return true;
+            }
+            if (TryGetPowerApi(out percent))
+            {
+                percent = Clamp(percent);
+                backend = "PowerAPI";
+                return true;
+            }
             percent = -1;
             backend = "none";
             return false;
@@ -109,6 +183,16 @@ namespace EdgePad
             if (TrySetWmi(percent))
             {
                 backend = "WMI";
+                return true;
+            }
+            if (TrySetLcdIoctl(percent))
+            {
+                backend = "LCD-IOCTL";
+                return true;
+            }
+            if (TrySetPowerApi(percent))
+            {
+                backend = "PowerAPI";
                 return true;
             }
             backend = "none";
@@ -203,6 +287,14 @@ namespace EdgePad
                 {
                     ok = TrySetWmi(target);
                 }
+                else if (_cachedBackend == 3)
+                {
+                    ok = TrySetLcdIoctl(target);
+                }
+                else if (_cachedBackend == 4)
+                {
+                    ok = TrySetPowerApi(target);
+                }
 
                 if (ok)
                 {
@@ -242,6 +334,36 @@ namespace EdgePad
                 {
                     _cachedHMon = hMon;
                     _cachedBackend = 2;
+                    _cachedPercent = target;
+                    _cachedAtMs = Environment.TickCount64;
+                    newPercent = target;
+                    return true;
+                }
+            }
+
+            int ioctlCur;
+            if (TryGetLcdIoctl(out ioctlCur))
+            {
+                int target = Clamp(ioctlCur + deltaPercent);
+                if (TrySetLcdIoctl(target))
+                {
+                    _cachedHMon = hMon;
+                    _cachedBackend = 3;
+                    _cachedPercent = target;
+                    _cachedAtMs = Environment.TickCount64;
+                    newPercent = target;
+                    return true;
+                }
+            }
+
+            int pwrCur;
+            if (TryGetPowerApi(out pwrCur))
+            {
+                int target = Clamp(pwrCur + deltaPercent);
+                if (TrySetPowerApi(target))
+                {
+                    _cachedHMon = hMon;
+                    _cachedBackend = 4;
                     _cachedPercent = target;
                     _cachedAtMs = Environment.TickCount64;
                     newPercent = target;
@@ -342,6 +464,114 @@ namespace EdgePad
                 return any;
             }
             catch { return false; }
+        }
+
+        private static bool IsLaptopWithBattery(out bool onAc)
+        {
+            onAc = true;
+            SYSTEM_POWER_STATUS sps;
+            if (!GetSystemPowerStatus(out sps)) return false;
+            onAc = sps.ACLineStatus != 0;
+            // BatteryFlag == 128 表示无内置电池（台式机），避免台式机外接屏无 DDC/CI 时误报调光成功
+            return sps.BatteryFlag != 128 && sps.BatteryFlag != 255;
+        }
+
+        private static bool TryGetLcdIoctl(out int percent)
+        {
+            percent = -1;
+            try
+            {
+                using (var h = Native.CreateFileW(@"\\.\LCD", 0x80000000u | 0x40000000u, 0x1 | 0x2, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) return false;
+                    int sz = Marshal.SizeOf(typeof(DISPLAY_BRIGHTNESS));
+                    IntPtr buf = Marshal.AllocHGlobal(sz);
+                    try
+                    {
+                        int ret;
+                        if (!DeviceIoControl(h, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS, IntPtr.Zero, 0, buf, sz, out ret, IntPtr.Zero))
+                            return false;
+                        var db = (DISPLAY_BRIGHTNESS)Marshal.PtrToStructure(buf, typeof(DISPLAY_BRIGHTNESS));
+                        bool onAc;
+                        IsLaptopWithBattery(out onAc);
+                        percent = Clamp(onAc ? db.ucACBrightness : db.ucDCBrightness);
+                        return true;
+                    }
+                    finally { Marshal.FreeHGlobal(buf); }
+                }
+            }
+            catch { return false; }
+        }
+
+        private static bool TrySetLcdIoctl(int percent)
+        {
+            try
+            {
+                using (var h = Native.CreateFileW(@"\\.\LCD", 0x80000000u | 0x40000000u, 0x1 | 0x2, IntPtr.Zero, 3, 0, IntPtr.Zero))
+                {
+                    if (h.IsInvalid) return false;
+                    byte val = (byte)Clamp(percent);
+                    var db = new DISPLAY_BRIGHTNESS { ucDisplayPolicy = 3, ucACBrightness = val, ucDCBrightness = val };
+                    int sz = Marshal.SizeOf(typeof(DISPLAY_BRIGHTNESS));
+                    IntPtr buf = Marshal.AllocHGlobal(sz);
+                    try
+                    {
+                        Marshal.StructureToPtr(db, buf, false);
+                        int ret;
+                        return DeviceIoControl(h, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS, buf, sz, IntPtr.Zero, 0, out ret, IntPtr.Zero);
+                    }
+                    finally { Marshal.FreeHGlobal(buf); }
+                }
+            }
+            catch { return false; }
+        }
+
+        private static bool TryGetPowerApi(out int percent)
+        {
+            percent = -1;
+            bool onAc;
+            if (!IsLaptopWithBattery(out onAc)) return false;
+
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                if (PowerGetActiveScheme(IntPtr.Zero, out ptr) != 0 || ptr == IntPtr.Zero) return false;
+                Guid scheme = (Guid)Marshal.PtrToStructure(ptr, typeof(Guid));
+                Guid sub = GUID_VIDEO_SUBGROUP;
+                Guid set = GUID_VIDEO_BRIGHTNESS;
+                uint val;
+                uint r = onAc
+                    ? PowerReadACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out val)
+                    : PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out val);
+                if (r != 0) return false;
+                percent = Clamp((int)val);
+                return true;
+            }
+            catch { return false; }
+            finally { if (ptr != IntPtr.Zero) LocalFree(ptr); }
+        }
+
+        private static bool TrySetPowerApi(int percent)
+        {
+            bool onAc;
+            if (!IsLaptopWithBattery(out onAc)) return false;
+
+            IntPtr ptr = IntPtr.Zero;
+            try
+            {
+                if (PowerGetActiveScheme(IntPtr.Zero, out ptr) != 0 || ptr == IntPtr.Zero) return false;
+                Guid scheme = (Guid)Marshal.PtrToStructure(ptr, typeof(Guid));
+                Guid sub = GUID_VIDEO_SUBGROUP;
+                Guid set = GUID_VIDEO_BRIGHTNESS;
+                uint val = (uint)Clamp(percent);
+                uint r = onAc
+                    ? PowerWriteACValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, val)
+                    : PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, val);
+                if (r != 0) return false;
+                return PowerSetActiveScheme(IntPtr.Zero, ref scheme) == 0;
+            }
+            catch { return false; }
+            finally { if (ptr != IntPtr.Zero) LocalFree(ptr); }
         }
 
         private static int Clamp(int v)

@@ -48,6 +48,8 @@ namespace EdgePad
         public string VideoPlayerPreset { get; set; } = "auto";
         public double PalmX0 { get; set; } = 0.72;
         public double PalmY0 { get; set; } = 0.62;
+        public bool PalmBlockPointer { get; set; } = true;
+        public List<PalmZoneRect> ExtraPalmZones { get; set; } = new List<PalmZoneRect>();
 
         public int Threshold { get; set; } = 90;
         public int VolumeStep { get; set; } = 25;
@@ -94,6 +96,8 @@ namespace EdgePad
             p.VideoPlayerPreset = s.VideoPlayerPreset ?? "auto";
             p.PalmX0 = s.PalmX0;
             p.PalmY0 = s.PalmY0;
+            p.PalmBlockPointer = s.PalmBlockPointer;
+            p.ExtraPalmZones = CopyPalmZones(s.ExtraPalmZones);
 
             p.Threshold = s.Threshold;
             p.VolumeStep = s.VolumeStep;
@@ -104,6 +108,20 @@ namespace EdgePad
             p.Radial = s.Radial != null ? s.Radial.Clone() : RadialSettings.CreateDefault();
             p.StrokeTemplates = CopyTemplates(s.StrokeTemplates);
             return p;
+        }
+
+        private static List<PalmZoneRect> CopyPalmZones(List<PalmZoneRect> src)
+        {
+            var dst = new List<PalmZoneRect>();
+            if (src == null) return dst;
+            for (int i = 0; i < src.Count && dst.Count < 8; i++)
+            {
+                if (src[i] == null) continue;
+                var c = src[i].Clone();
+                c.Normalize();
+                dst.Add(c);
+            }
+            return dst;
         }
 
         private static List<StrokeTemplate> CopyTemplates(List<StrokeTemplate> src)
@@ -184,6 +202,8 @@ namespace EdgePad
             s.VideoPlayerPreset = string.IsNullOrEmpty(VideoPlayerPreset) ? "auto" : VideoPlayerPreset;
             s.PalmX0 = Clamp(PalmX0, 0.2, 0.95);
             s.PalmY0 = Clamp(PalmY0, 0.2, 0.95);
+            s.PalmBlockPointer = PalmBlockPointer;
+            s.ExtraPalmZones = CopyPalmZones(ExtraPalmZones);
 
             s.Threshold = ClampInt(Threshold, 20, 300);
             s.VolumeStep = ClampInt(VolumeStep, 5, 200);
@@ -203,6 +223,7 @@ namespace EdgePad
                     if (kv.Value != null) p.Bindings[kv.Key] = kv.Value.Clone();
             }
             p.StrokeTemplates = CopyTemplates(StrokeTemplates);
+            p.ExtraPalmZones = CopyPalmZones(ExtraPalmZones);
             return p;
         }
 
