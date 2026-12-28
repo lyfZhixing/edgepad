@@ -348,12 +348,16 @@ namespace EdgePad
             s.Bindings["PAD.pinchin"] = Actions.FromPreset("wincycle");
             s.Bindings["PAD.pinchout"] = Actions.FromPreset("winmaxwin");
 
-            // 双指轨迹：画 L = 锁屏（启用），画 X = 关闭当前窗口（默认停用防误触），画圈 = 未设置（默认停用）
+            // 双指轨迹：画 L = 锁屏（启用），画 X = 关闭当前窗口（默认停用防误触），画圈 / 画 Z / 画 S = 未设置（默认停用）
             s.Bindings["PAD.l"] = Actions.FromPreset("sys.lock");
             var px = Actions.FromPreset("sys.closewin"); px.Enabled = false;
             s.Bindings["PAD.x"] = px;
             var pc = Actions.None(); pc.Enabled = false;
             s.Bindings["PAD.circle"] = pc;
+            var pz = Actions.None(); pz.Enabled = false;
+            s.Bindings["PAD.z"] = pz;
+            var ps = Actions.None(); ps.Enabled = false;
+            s.Bindings["PAD.s"] = ps;
 
             // 三指固定手势：默认全部留空（开启前需关闭系统三指手势）
             s.Bindings["PAD.drag3"] = Actions.None();
@@ -380,6 +384,15 @@ namespace EdgePad
         {
             if (Bindings == null) Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
             Bindings[key] = spec;
+        }
+
+        /// <summary>切换指定绑定键的启用状态并写回字典，避免未登记键仅修改临时对象导致重绘后回弹。</summary>
+        public ActionSpec SetEnabled(string key, bool enabled)
+        {
+            var spec = Get(key);
+            spec.Enabled = enabled;
+            Set(key, spec);
+            return spec;
         }
 
         /// <summary>读配置。path 只给自检用，正常走 %APPDATA%\EdgePad\settings.json。</summary>

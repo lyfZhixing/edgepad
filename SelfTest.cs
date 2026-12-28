@@ -2548,6 +2548,22 @@ namespace EdgePad
                     && blockThirdPartyOverlay && allowSnipEditor && allowTopmostSmall;
             }, "系统截屏遮罩拦截或普通窗口放行判定异常");
 
+            CheckBool(sb, "双指轨迹 PAD.z/PAD.s 默认停用，且切换未登记绑定键开关后持久保留不回弹", () =>
+            {
+                var def = Settings.CreateDefault();
+                bool defOff = def.Bindings.ContainsKey("PAD.z") && !def.Get("PAD.z").Enabled
+                    && def.Bindings.ContainsKey("PAD.s") && !def.Get("PAD.s").Enabled;
+
+                // 模拟未登记在 Bindings 字典里的键（如刚录制的自录手势 stroke.demo 或老配置缺键）关闭开关
+                def.Bindings.Remove("PAD.z");
+                def.SetEnabled("PAD.z", false);
+                def.SetEnabled("stroke.demo", false);
+                bool persisted = def.Bindings.ContainsKey("PAD.z") && !def.Get("PAD.z").Enabled
+                    && def.Bindings.ContainsKey("stroke.demo") && !def.Get("stroke.demo").Enabled;
+
+                return defOff && persisted;
+            }, "PAD.z/PAD.s 或未登记键关闭开关后未写回 Bindings，重绘时会回弹为开启");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());

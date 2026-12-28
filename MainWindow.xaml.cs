@@ -2177,7 +2177,7 @@ namespace EdgePad
                 }
             }
 
-            spec.Enabled = on;
+            _engine.S.SetEnabled(key, on);
             contentRow.Opacity = on ? 1.0 : 0.42;
             _engine.S.Save();
             GestureHud.Refresh(_engine.S);      // HUD 显示的是动作名/启停状态，绑定变了要同步

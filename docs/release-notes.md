@@ -1,31 +1,21 @@
-## EdgePad v1.9.4
+## EdgePad v1.9.5
 
-本版本响应社区反馈（[#5](https://github.com/lyfZhixing/edgepad/issues/5) 后续建议），将右下角防误触区并入统一可自由增删的区域列表，确立外接实体鼠标优先于防误触区的输入优先级，并彻底修复三指/五指窗口拖拽会把系统截屏或第三方全屏截屏遮罩拖走的问题。
-
-### 功能优化
-
-- **防误触区全面统一管理（右下角也可自由删除 / 开关 / 移动）**：
-  - 原内置的右下角常驻防误触区现已并入统一防误触区列表（默认仍预置「右下防误触」保障开箱体验，可随时一键删除、单独开关、拖四边缩放或整体移动，也可通过新增的 `+ 右下角` 按钮按需重新添加，最多支持 8 个区域）。
-  - 配置版本号升级至 `Schema 9`：老配置升级时自动将原右下角区域及尺寸迁入统一列表，用户主动清空后重新加载或导入新版手势方案不会再被强行加回。
-- **实体鼠标优先级 > 防误触区 > 边缘/角落手势**：
-  - `TouchpadSource` 改为常驻零装箱识别真正的外接物理鼠标（排除触控板同 VID/PID 合成鼠标、触摸提升事件及虚拟鼠标），并在 `ClickSuppressor` 中放行外接鼠标活跃期（`350ms` 窗口）的所有移动与左右键点击。
-  - 使用外接鼠标期间，即使手掌压在触控板防误触区，也**不会冻结外接鼠标指针或吞掉点击**，同时防误触区依然会屏蔽触控板边缘/角落误触手势。
+本版本修复社区反馈（[#5](https://github.com/lyfZhixing/edgepad/issues/5#issuecomment-8147605629)）的双指轨迹「画 Z / 画 S」关闭后在保存任意动作时自动弹回开启的问题。
 
 ### 问题修复
 
-- **修复三指/五指窗口拖拽会把系统截屏界面拖走**：
-  - `WindowDrag` 新增「通用特征 + 进程/类名兜底」双层防御：
-    - 通用规则：凡是置顶（`WS_EX_TOPMOST`）+ 无标题栏与缩放边框（无 `WS_CAPTION`/`WS_THICKFRAME`）+ 覆盖整块显示器（`rcMonitor`）的全屏遮罩一律禁止拖动，一并覆盖 Win11/Win10 系统截屏及 SnowShot、Snipaste、PixPin、微信/QQ 截图等第三方截屏浮层。
-    - 显式兜底：拦截 `ScreenClippingHost`、Win11 `SnippingTool` 的截屏遮罩与悬浮工具条（同时放行 `SnippingTool` 正常编辑器主窗口），并补充 `Microsoft-Windows-SnippingTool` / `ScreenClippingWindow` / `SnippingTool.CaptureOverlay` / `Xaml_WindowedPopupClass` 类名。
+- **修复双指轨迹「画 Z / 画 S」（及未登记自录手势）关闭开关后保存动作时自动重新打开**：
+  - `Settings.CreateDefault()` 补齐 `PAD.z` 与 `PAD.s` 默认条目（与 `PAD.circle` 一致，默认「未设置」且停用），老配置加载时也会自动补齐。
+  - 新增 `Settings.SetEnabled(key, enabled)` 并在 `MainWindow.SetBindingEnabled` 中使用，确保切换任何尚未写入 `Bindings` 字典的绑定键（含刚录制的自录手势 `stroke.*`）开关时都会持久化写回字典，避免界面刷新后弹回开启。
 
 ### 自检与稳定性
 
-- `Release x64` 编译 0 警告 0 错误，全量自检通过：**`--selftest` 171/171**、**`--migratetest` 35/35**、**`--profiletest` 17/17**。
+- `Release x64` 编译 0 警告 0 错误，全量自检通过：**`--selftest` 172/172**、**`--migratetest` 35/35**、**`--profiletest` 17/17**。
 
 ### 下载
 
 - 下载下方 `EdgePad.exe`（Windows x64 单文件自包含版，约 __SIZE__ MB，免安装、自带 .NET 运行时），双击即用。
 - 首次运行 Windows 可能提示“未知发布者”，选「更多信息 → 仍要运行」。
-- v1.9.3 / v1.9.2 / v1.9.1 / v1.9.0 / v1.8.0 / v1.7.0 / v1.6.x / v1.5.x / v1.4.0 / v1.2.0 用户可以直接在应用内右下角「检查更新」升级；更早版本需要手动下载这一版。
+- v1.9.4 / v1.9.3 / v1.9.2 / v1.9.1 / v1.9.0 / v1.8.0 / v1.7.0 / v1.6.x / v1.5.x / v1.4.0 / v1.2.0 用户可以直接在应用内右下角「检查更新」升级；更早版本需要手动下载这一版。
 
 `SHA256`: `__SHA256__`
