@@ -144,9 +144,7 @@ namespace EdgePad
                 if (nx >= 1 - EffBand(S.BandR) || ny >= 1 - EffBand(S.BandB))
                     return false;
             }
-            // 右下角常驻防误触区
-            if (nx >= S.PalmX0 && ny >= S.PalmY0) return true;
-            // 用户自定义额外防误触区（如左上角、右上角等）
+            // 统一防误触区列表（默认含右下角，用户可自由增删、开关或拖拽调大小/位置）
             if (S.ExtraPalmZones != null)
             {
                 for (int i = 0; i < S.ExtraPalmZones.Count; i++)

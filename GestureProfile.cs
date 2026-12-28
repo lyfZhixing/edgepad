@@ -49,6 +49,7 @@ namespace EdgePad
         public double PalmX0 { get; set; } = 0.72;
         public double PalmY0 { get; set; } = 0.62;
         public bool PalmBlockPointer { get; set; } = true;
+        public bool PalmZonesUnified { get; set; }
         public List<PalmZoneRect> ExtraPalmZones { get; set; } = new List<PalmZoneRect>();
 
         public int Threshold { get; set; } = 90;
@@ -97,6 +98,7 @@ namespace EdgePad
             p.PalmX0 = s.PalmX0;
             p.PalmY0 = s.PalmY0;
             p.PalmBlockPointer = s.PalmBlockPointer;
+            p.PalmZonesUnified = true;
             p.ExtraPalmZones = CopyPalmZones(s.ExtraPalmZones);
 
             p.Threshold = s.Threshold;
@@ -204,6 +206,21 @@ namespace EdgePad
             s.PalmY0 = Clamp(PalmY0, 0.2, 0.95);
             s.PalmBlockPointer = PalmBlockPointer;
             s.ExtraPalmZones = CopyPalmZones(ExtraPalmZones);
+            if (!PalmZonesUnified)
+            {
+                bool hasBr = false;
+                for (int i = 0; i < s.ExtraPalmZones.Count; i++)
+                {
+                    var ez = s.ExtraPalmZones[i];
+                    if (ez != null && ez.X1 >= 0.98 && ez.Y1 >= 0.98 && ez.X0 >= 0.45 && ez.Y0 >= 0.45)
+                    {
+                        hasBr = true;
+                        break;
+                    }
+                }
+                if (!hasBr)
+                    s.ExtraPalmZones.Insert(0, Settings.CreateDefaultBottomRightPalmZone(s.PalmX0, s.PalmY0));
+            }
 
             s.Threshold = ClampInt(Threshold, 20, 300);
             s.VolumeStep = ClampInt(VolumeStep, 5, 200);
@@ -293,6 +310,8 @@ namespace EdgePad
             merged.BandB = Pick(local.BandB, remote.BandB, defaults.BandB);
             merged.PalmX0 = Pick(local.PalmX0, remote.PalmX0, defaults.PalmX0);
             merged.PalmY0 = Pick(local.PalmY0, remote.PalmY0, defaults.PalmY0);
+            merged.PalmBlockPointer = Pick(local.PalmBlockPointer, remote.PalmBlockPointer, defaults.PalmBlockPointer);
+            merged.PalmZonesUnified = true;
 
             merged.Threshold = Pick(local.Threshold, remote.Threshold, defaults.Threshold);
             merged.VolumeStep = Pick(local.VolumeStep, remote.VolumeStep, defaults.VolumeStep);

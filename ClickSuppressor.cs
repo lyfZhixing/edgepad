@@ -227,10 +227,53 @@ namespace EdgePad
             Volatile.Write(ref _absTouchFreezeUntilMs, 0L);
         }
 
+        private const int ExternalMouseWindowMs = 350;
+
         /// <summary>收到外接物理鼠标 RAWMOUSE 报文时调用，临时放行鼠标钩子避免误伤外接鼠标。</summary>
         public static void NotifyExternalMouse(long nowMs)
         {
-            Volatile.Write(ref _externalMouseUntilMs, nowMs + 160);
+            Volatile.Write(ref _externalMouseUntilMs, nowMs + ExternalMouseWindowMs);
+        }
+
+        /// <summary>
+        /// 判定钩子是否应吞掉某条鼠标消息（纯函数，供钩子热路径与自检复用）。
+        /// 优先级：外接实体鼠标活跃期 > 防误触/小键盘/全屏触控光标冻结与点击抑制。
+        /// </summary>
+        internal static bool ShouldSwallow(
+            int msg,
+            long nowMs,
+            long absFreezeUntil,
+            long freezeUntil,
+            long suppressUntil,
+            long externalMouseUntil,
+            bool injected,
+            bool fromTouch)
+        {
+            // 外接实体物理鼠标活跃期间：一律放行，不被防误触区或其他触控板冻结窗口卡死
+            if (nowMs <= externalMouseUntil) return false;
+
+            if (nowMs <= absFreezeUntil)
+            {
+                if (msg == WM_MOUSEMOVE
+                    || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK
+                    || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK
+                    || msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_MBUTTONDBLCLK
+                    || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
+                {
+                    if (!injected && !fromTouch) return true;
+                }
+            }
+
+            if (msg == WM_MOUSEMOVE && nowMs <= freezeUntil)
+                return true;
+
+            if ((msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK) && nowMs <= freezeUntil)
+                return true;
+
+            if ((msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK) && nowMs <= suppressUntil)
+                return true;
+
+            return false;
         }
 
         private static void Raise(string s)
@@ -245,35 +288,28 @@ namespace EdgePad
             {
                 int msg = wParam.ToInt32();
                 long now = Environment.TickCount64;
+                long extUntil = Volatile.Read(ref _externalMouseUntilMs);
+                long absUntil = Volatile.Read(ref _absTouchFreezeUntilMs);
+                long frzUntil = Volatile.Read(ref _freezeUntilMs);
+                long supUntil = Volatile.Read(ref _suppressUntilMs);
 
-                // 全屏绝对触控模式拦截：吞掉原生触控板鼠标与滚轮，放行 PT_TOUCH 提升事件与外接实体鼠标
-                if (now <= Volatile.Read(ref _absTouchFreezeUntilMs)
-                    && now > Volatile.Read(ref _externalMouseUntilMs))
+                bool injected = false;
+                bool fromTouch = false;
+                if (now > extUntil && now <= absUntil)
                 {
-                    if (msg == WM_MOUSEMOVE
-                        || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK
-                        || msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK
-                        || msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP || msg == WM_MBUTTONDBLCLK
-                        || msg == WM_MOUSEWHEEL || msg == WM_MOUSEHWHEEL)
-                    {
-                        var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
-                        bool injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
-                        bool fromTouch = (((ulong)info.dwExtraInfo.ToInt64()) & MI_WP_SIGNATURE_MASK) == MI_WP_SIGNATURE;
-                        if (!injected && !fromTouch)
-                        {
-                            _swallowed++;
-                            return new IntPtr(1);
-                        }
-                    }
+                    var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
+                    fromTouch = (((ulong)info.dwExtraInfo.ToInt64()) & MI_WP_SIGNATURE_MASK) == MI_WP_SIGNATURE;
+                }
+
+                if (ShouldSwallow(msg, now, absUntil, frzUntil, supUntil, extUntil, injected, fromTouch))
+                {
+                    _swallowed++;
+                    return new IntPtr(1);
                 }
 
                 if (msg == WM_MOUSEMOVE)
                 {
-                    if (now <= Volatile.Read(ref _freezeUntilMs))
-                    {
-                        _swallowed++;
-                        return new IntPtr(1);   // 小键盘单指活跃期冻结光标移动
-                    }
                     var cb = MouseMoved;
                     if (cb != null)
                     {
@@ -282,24 +318,10 @@ namespace EdgePad
                         cb(x, y, now);
                     }
                 }
-                else if ((msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP || msg == WM_RBUTTONDBLCLK)
-                    && now <= Volatile.Read(ref _freezeUntilMs))
+                else if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK
+                    || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN)
                 {
-                    _swallowed++;
-                    return new IntPtr(1);   // 小键盘单指活跃期吞掉右键误触（不发声）
-                }
-                else if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK)
-                {
-                    if (Environment.TickCount64 <= Volatile.Read(ref _suppressUntilMs))
-                    {
-                        _swallowed++;
-                        return new IntPtr(1);   // 吞掉
-                    }
-                    // 没被吞掉的左键按下 = 一次真实点击，补一声「哒」
-                    if (msg != WM_LBUTTONUP) EchoClick(msg, lParam);
-                }
-                else if (msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN)
-                {
+                    // 没被吞掉的按键按下 = 一次真实点击，补一声「哒」（外接鼠标由 ClickSound 内部过滤不发声）
                     EchoClick(msg, lParam);
                 }
             }

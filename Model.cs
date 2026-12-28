@@ -247,11 +247,29 @@ namespace EdgePad
         public string LastTab { get; set; } = "edge";
         public bool PalmGuard { get; set; } = true;
 
-        // 常驻防误触区：右下角默认区（归一化）+ 用户可自定义的额外防误触矩形区（如左上角/右上角）
+        // 防误触区列表（归一化矩形，默认含右下角，用户可按需增删、开关与拖拽调整）
+        // PalmX0 / PalmY0 仅保留用于兼容旧版 Schema < 9 配置与旧版手势方案迁移
         public double PalmX0 { get; set; } = 0.72;
         public double PalmY0 { get; set; } = 0.62;
         public bool PalmBlockPointer { get; set; } = true;     // 防误触区是否同时屏蔽系统指针移动与点击（默认全屏蔽）
         public List<PalmZoneRect> ExtraPalmZones { get; set; } = new List<PalmZoneRect>();
+
+        public static PalmZoneRect CreateDefaultBottomRightPalmZone(double x0 = 0.72, double y0 = 0.62)
+        {
+            double cx0 = double.IsNaN(x0) || double.IsInfinity(x0) ? 0.72 : Math.Max(0.05, Math.Min(0.94, x0));
+            double cy0 = double.IsNaN(y0) || double.IsInfinity(y0) ? 0.62 : Math.Max(0.05, Math.Min(0.94, y0));
+            var z = new PalmZoneRect
+            {
+                Name = "右下防误触",
+                X0 = cx0,
+                Y0 = cy0,
+                X1 = 1.0,
+                Y1 = 1.0,
+                Enabled = true
+            };
+            z.Normalize();
+            return z;
+        }
         public bool TypingGuard { get; set; } = true;
         public int TypingQuietMs { get; set; } = 400; // 键盘停下多久算“不在打字”
         public bool TypingPauseAll { get; set; } = true; // 打字期间暂停全部手势
@@ -299,8 +317,9 @@ namespace EdgePad
         public static Settings CreateDefault()
         {
             var s = new Settings();
-            s.Schema = 8;
+            s.Schema = 9;
             s.ProfileSavedAt = DateTime.UtcNow;
+            s.ExtraPalmZones = new List<PalmZoneRect> { CreateDefaultBottomRightPalmZone() };
             s.Bindings["L.up"] = Actions.FromPreset("vol.up");
             s.Bindings["L.down"] = Actions.FromPreset("vol.down");
             s.Bindings["R.up"] = Actions.FromPreset("scroll.up");
@@ -501,8 +520,25 @@ namespace EdgePad
                 if (s.Radial.HoldMs == 240) s.Radial.HoldMs = 400;
             }
 
+            // 迁移 8：右下角常驻防误触区并入统一防误触区列表（v9），支持按需开关、删除或重新添加
+            if (s.Schema < 9)
+            {
+                bool hasBottomRight = false;
+                for (int i = 0; i < s.ExtraPalmZones.Count; i++)
+                {
+                    var ez = s.ExtraPalmZones[i];
+                    if (ez != null && ez.X1 >= 0.98 && ez.Y1 >= 0.98 && ez.X0 >= 0.45 && ez.Y0 >= 0.45)
+                    {
+                        hasBottomRight = true;
+                        break;
+                    }
+                }
+                if (!hasBottomRight)
+                    s.ExtraPalmZones.Insert(0, CreateDefaultBottomRightPalmZone(s.PalmX0, s.PalmY0));
+            }
+
             // 所有分步迁移跑完后统一升到当前版本号
-            if (s.Schema < 8) s.Schema = 8;
+            if (s.Schema < 9) s.Schema = 9;
 
             if (s.ProfileSavedAt == default(DateTime))
             {

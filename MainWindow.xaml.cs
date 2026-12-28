@@ -558,8 +558,6 @@ namespace EdgePad
             if (_mini != null && (changed || rateTick))
             {
                 _mini.Pad.PalmOn = Pad.PalmOn;
-                _mini.Pad.PalmX0 = Pad.PalmX0;
-                _mini.Pad.PalmY0 = Pad.PalmY0;
                 _mini.Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
                 _mini.Pad.VideoPreview = VideoMode.On;
                 _mini.Pad.VideoBand = _engine.S.VideoBand;
@@ -1465,8 +1463,6 @@ namespace EdgePad
             SyncNumpadHotkey();
             SyncAbsTouchHotkey();
             Pad.PalmOn = _engine.S.PalmGuard;
-            Pad.PalmX0 = _engine.S.PalmX0;
-            Pad.PalmY0 = _engine.S.PalmY0;
             if (_engine.S.ExtraPalmZones == null) _engine.S.ExtraPalmZones = new List<PalmZoneRect>();
             Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
             ChkPalm.IsChecked = _engine.S.PalmGuard;
@@ -1485,8 +1481,6 @@ namespace EdgePad
             _engine.S.BandR = Pad.BandR;
             _engine.S.BandT = Pad.BandT;
             _engine.S.BandB = Pad.BandB;
-            _engine.S.PalmX0 = Pad.PalmX0;
-            _engine.S.PalmY0 = Pad.PalmY0;
             RebuildPalmZonesUi();
         }
 
@@ -1606,7 +1600,7 @@ namespace EdgePad
 
             var lblBlockPtr = new TextBlock
             {
-                Text = "同时屏蔽系统指针移动与点击（关闭则仅屏蔽 EdgePad 手势）",
+                Text = "同时屏蔽触控板原生指针移动与点击（外接实体鼠标不受影响；关闭则仅屏蔽 EdgePad 手势）",
                 Foreground = new SolidColorBrush(Color.FromRgb(0xC5, 0xCA, 0xDE)),
                 FontSize = 11.5,
                 TextWrapping = TextWrapping.Wrap,
@@ -1616,7 +1610,7 @@ namespace EdgePad
             blockRow.Children.Add(lblBlockPtr);
             PalmZonesPanel.Children.Add(blockRow);
 
-            var addBar = new WrapPanel { Margin = new Thickness(0, 0, 0, zones.Count > 0 ? 6 : 0) };
+            var addBar = new WrapPanel { Margin = new Thickness(0, 0, 0, zones.Count > 0 ? 6 : 2) };
             Action<string, string, double, double, double, double> addQuickBtn = (label, name, x0, y0, x1, y1) =>
             {
                 var btn = new Button
@@ -1626,11 +1620,11 @@ namespace EdgePad
                     Padding = new Thickness(8, 3, 8, 3),
                     Margin = new Thickness(0, 0, 6, 4),
                     FontSize = 11,
-                    IsEnabled = zones.Count < 6
+                    IsEnabled = zones.Count < 8
                 };
                 btn.Click += (s, e) =>
                 {
-                    if (zones.Count >= 6) return;
+                    if (zones.Count >= 8) return;
                     var z = new PalmZoneRect { Name = name, X0 = x0, Y0 = y0, X1 = x1, Y1 = y1, Enabled = true };
                     z.Normalize();
                     zones.Add(z);
@@ -1645,8 +1639,20 @@ namespace EdgePad
             addQuickBtn("+ 左上角", "左上防误触", 0.0, 0.0, 0.24, 0.30);
             addQuickBtn("+ 右上角", "右上防误触", 0.76, 0.0, 1.0, 0.30);
             addQuickBtn("+ 左下角", "左下防误触", 0.0, 0.70, 0.24, 1.0);
+            addQuickBtn("+ 右下角", "右下防误触", 0.72, 0.62, 1.0, 1.0);
             addQuickBtn("+ 自定义", "自定义防误触", 0.35, 0.0, 0.65, 0.22);
             PalmZonesPanel.Children.Add(addBar);
+
+            if (zones.Count == 0)
+            {
+                PalmZonesPanel.Children.Add(new TextBlock
+                {
+                    Text = "当前未添加防误触区，可点击上方按钮按需添加。",
+                    Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0x82, 0x9C)),
+                    FontSize = 11,
+                    Margin = new Thickness(0, 2, 0, 2)
+                });
+            }
 
             for (int i = 0; i < zones.Count; i++)
             {

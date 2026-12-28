@@ -325,7 +325,7 @@
                     <CheckBox x:Name="ChkPalm" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
                     <StackPanel Margin="0,0,10,0">
                       <TextBlock Text="常驻防误触区" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
-                      <TextBlock Text="优先级高于边缘/角落手势；默认含右下角，可添加左上/右上等自定义区并在预览图拖虚线调大小" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                      <TextBlock Text="优先级高于边缘/角落手势（低于外接实体鼠标）；默认预置右下角，可自由开关、删除或添加任意防误触区并在预览图拖虚线调大小/位置" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                   </DockPanel>
                   <StackPanel x:Name="PalmZonesPanel" Margin="0,0,0,12"/>

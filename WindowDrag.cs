@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -273,14 +274,97 @@ namespace EdgePad
             Injector.Post(new[] { BuildMiddleButton(0x0040) });   // MOUSEEVENTF_MIDDLEUP
         }
 
+        private const int GWL_STYLE = -16;
+        private const int GWL_EXSTYLE = -20;
+        private const int WS_CAPTION = 0x00C00000;
+        private const int WS_THICKFRAME = 0x00040000;
+        private const int WS_EX_TOPMOST = 0x00000008;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+
         private static bool IsSystemWindow(IntPtr h)
         {
             var cls = new StringBuilder(128);
             Native.GetClassNameW(h, cls, cls.Capacity);
-            return IsSystemWindowClass(cls.ToString());
+            string className = cls.ToString();
+            if (IsSystemWindowClass(className)) return true;
+
+            int style = Native.GetWindowLong(h, GWL_STYLE);
+            int exStyle = Native.GetWindowLong(h, GWL_EXSTYLE);
+
+            Native.RECT winRect = new Native.RECT();
+            Native.RECT monRect = new Native.RECT();
+            bool hasMonitor = false;
+            if (Native.GetWindowRect(h, out winRect))
+            {
+                IntPtr mon = Native.MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
+                if (mon != IntPtr.Zero)
+                {
+                    var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+                    if (Native.GetMonitorInfoW(mon, ref mi))
+                    {
+                        monRect = mi.rcMonitor;
+                        hasMonitor = true;
+                    }
+                }
+            }
+
+            string procName = "";
+            try
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(h, out pid);
+                if (pid != 0)
+                {
+                    using (var p = Process.GetProcessById((int)pid))
+                        procName = p.ProcessName ?? "";
+                }
+            }
+            catch { }
+
+            return IsNonDraggableWindow(className, procName, style, exStyle, winRect, monRect, hasMonitor);
         }
 
-        /// <summary>判定窗口类名是否属于桌面、任务栏、任务视图等不可拖动的系统宿主窗口。</summary>
+        /// <summary>
+        /// 判定窗口是否属于不可拖动的系统宿主或全屏截屏遮罩层（纯函数，便于自检覆盖）。
+        /// </summary>
+        internal static bool IsNonDraggableWindow(
+            string className,
+            string processName,
+            int style,
+            int exStyle,
+            Native.RECT winRect,
+            Native.RECT monitorRect,
+            bool hasMonitor)
+        {
+            if (IsSystemWindowClass(className)) return true;
+
+            bool topmost = (exStyle & WS_EX_TOPMOST) != 0;
+            bool toolWin = (exStyle & WS_EX_TOOLWINDOW) != 0;
+            bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+            bool hasThickFrame = (style & WS_THICKFRAME) != 0;
+            bool coversMonitor = hasMonitor
+                && winRect.Left <= monitorRect.Left + 2
+                && winRect.Top <= monitorRect.Top + 2
+                && winRect.Right >= monitorRect.Right - 2
+                && winRect.Bottom >= monitorRect.Bottom - 2;
+
+            // 1. 通用全屏无边框置顶遮罩规则：覆盖 Win11/Win10 截图遮罩、SnowShot/Snipaste/PixPin/微信QQ截图等浮层
+            if (topmost && !hasCaption && !hasThickFrame && coversMonitor) return true;
+
+            // 2. 系统截图进程显式兜底：ScreenClippingHost 一律不可拖；SnippingTool 放行普通编辑器主窗，拦截其置顶/无缩放边框/工具浮层
+            if (!string.IsNullOrEmpty(processName))
+            {
+                if (string.Equals(processName, "ScreenClippingHost", StringComparison.OrdinalIgnoreCase))
+                    return true;
+                if (string.Equals(processName, "SnippingTool", StringComparison.OrdinalIgnoreCase)
+                    && (topmost || toolWin || !hasThickFrame || coversMonitor))
+                    return true;
+            }
+
+            return false;
+        }
+
+        /// <summary>判定窗口类名是否属于桌面、任务栏、任务视图、系统截屏等不可拖动的系统宿主窗口。</summary>
         internal static bool IsSystemWindowClass(string className)
         {
             if (string.IsNullOrEmpty(className)) return false;
@@ -293,7 +377,11 @@ namespace EdgePad
                 || className == "MultitaskingViewFrame"                 // Win10 任务视图 / Alt+Tab
                 || className == "ForegroundStaging"                     // 系统切换过渡宿主
                 || className == "TopLevelWindowForOverflowXamlIsland"   // Win11 任务栏溢出托盘
-                || className == "TaskListThumbnailWnd";                 // 任务栏缩略图预览
+                || className == "TaskListThumbnailWnd"                  // 任务栏缩略图预览
+                || className == "Microsoft-Windows-SnippingTool"        // Win11 截图工具遮罩宿主
+                || className == "ScreenClippingWindow"                  // 系统屏幕剪辑浮层
+                || className == "SnippingTool.CaptureOverlay"           // Win11 截图工具捕获覆盖层
+                || className == "Xaml_WindowedPopupClass";              // WinUI3 系统浮层工具条（如截图顶部工具栏）
         }
 
         public static string ZoneName(SnapZone z)

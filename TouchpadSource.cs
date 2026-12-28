@@ -588,11 +588,14 @@ namespace EdgePad
             var hdr = (Native.RAWINPUTHEADER)Marshal.PtrToStructure(buf, typeof(Native.RAWINPUTHEADER));
             if (hdr.dwType == 0)
             {
-                // RIM_TYPEMOUSE：仅在全屏触控开启时识别真正的外接物理鼠标并放行（排除触控板自身合成鼠标与触摸提升事件）
-                if (AbsoluteTouchMode.On && hdr.hDevice != IntPtr.Zero && size >= hdrSz + (uint)Marshal.SizeOf(typeof(Native.RAWMOUSE)))
+                // RIM_TYPEMOUSE：常驻识别真正的外接物理鼠标并放行（排除触控板自身合成鼠标与触摸提升事件），
+                // 确保实体鼠标优先级始终高于防误触区指针冻结、全屏触控与其他光标拦截窗口
+                if (hdr.hDevice != IntPtr.Zero && size >= hdrSz + (uint)Marshal.SizeOf(typeof(Native.RAWMOUSE)))
                 {
-                    var rm = (Native.RAWMOUSE)Marshal.PtrToStructure(new IntPtr(buf.ToInt64() + hdrSz), typeof(Native.RAWMOUSE));
-                    if (IsExternalMouseDevice(hdr.hDevice, rm.usFlags, rm.ulExtraInformation))
+                    IntPtr rmPtr = new IntPtr(buf.ToInt64() + hdrSz);
+                    ushort usFlags = (ushort)Marshal.ReadInt16(rmPtr, 0);
+                    uint ulExtraInfo = (uint)Marshal.ReadInt32(rmPtr, 20);
+                    if (IsExternalMouseDevice(hdr.hDevice, usFlags, ulExtraInfo))
                         ClickSuppressor.NotifyExternalMouse(Environment.TickCount64);
                 }
                 return 0;

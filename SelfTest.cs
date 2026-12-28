@@ -2428,13 +2428,15 @@ namespace EdgePad
                     && !SystemWindowTarget.IsSystemWindowClass("Notepad");
             }, "任务视图系统窗口未被识别为不可拖动窗口");
 
-            CheckBool(sb, "自定义多防误触区：左上/右上区拦截生效、禁用放行且配置方案可往返", () =>
+            CheckBool(sb, "统一防误触区列表：默认含右下角且可自由删除、多区拦截与配置往返", () =>
             {
                 var eng = new Engine { DryRun = true };
                 long t = 10000;
                 eng.Clock = () => t;
                 eng.S = Settings.CreateDefault();
                 eng.S.PalmGuard = true;
+                bool hasDefaultBr = eng.S.ExtraPalmZones != null && eng.S.ExtraPalmZones.Count == 1;
+
                 eng.S.ExtraPalmZones.Add(new PalmZoneRect { Name = "左上防误触", X0 = 0.0, Y0 = 0.0, X1 = 0.24, Y1 = 0.30, Enabled = true });
                 eng.S.ExtraPalmZones.Add(new PalmZoneRect { Name = "右上防误触", X0 = 0.76, Y0 = 0.0, X1 = 1.0, Y1 = 0.30, Enabled = true });
 
@@ -2452,7 +2454,7 @@ namespace EdgePad
                 bool blockedWhenEnabled = fired == 0;
 
                 // 关闭左上防误触区后，同样操作应正常触发 TL.tap2
-                eng.S.ExtraPalmZones[0].Enabled = false;
+                eng.S.ExtraPalmZones[1].Enabled = false;
                 t += 600;
                 for (int tap = 0; tap < 2; tap++)
                 {
@@ -2463,7 +2465,18 @@ namespace EdgePad
                 }
                 bool allowedWhenDisabled = fired > 0;
 
-                // GestureProfile 往返保留 ExtraPalmZones 与 PalmBlockPointer
+                // 删除默认右下角防误触区后，右下角起手划右边缘不再被防误触拦截
+                eng.S.ExtraPalmZones.RemoveAt(0);
+                int firedBefore = fired;
+                t += 600;
+                eng.OnSample(new List<Contact> { new Contact { Id = 3, X = 1720, Y = 1100 } }, 1, 1800, 1275);
+                t += 20;
+                eng.OnSample(new List<Contact> { new Contact { Id = 3, X = 1720, Y = 950 } }, 1, 1800, 1275);
+                t += 20;
+                eng.OnSample(new List<Contact>(), 0, 1800, 1275);
+                bool brAllowedAfterDelete = fired > firedBefore;
+
+                // GestureProfile 往返保留 ExtraPalmZones 与 PalmBlockPointer（已删除的右下角不会被强制加回）
                 eng.S.PalmBlockPointer = false;
                 var prof = GestureProfile.Parse(GestureProfile.FromSettings(eng.S).ToJson());
                 var dst = Settings.CreateDefault();
@@ -2473,8 +2486,67 @@ namespace EdgePad
                     && dst.ExtraPalmZones != null && dst.ExtraPalmZones.Count == 2
                     && dst.ExtraPalmZones[1].Name == "右上防误触";
 
-                return blockedWhenEnabled && allowedWhenDisabled && profileOk;
-            }, "自定义防误触区拦截或配置往返异常");
+                return hasDefaultBr && blockedWhenEnabled && allowedWhenDisabled && brAllowedAfterDelete && profileOk;
+            }, "统一防误触区增删拦截或配置往返异常");
+
+            CheckBool(sb, "实体鼠标优先级：外接鼠标活跃期不被防误触区指针冻结或点击抑制拦截", () =>
+            {
+                const int WM_MOUSEMOVE = 0x0200;
+                const int WM_LBUTTONDOWN = 0x0201;
+                const int WM_RBUTTONDOWN = 0x0204;
+
+                long now = 5000;
+                long freezeUntil = 5120;
+                long suppressUntil = 5120;
+
+                // 无外接鼠标活跃时：防误触冻结窗口必须拦截移动、左键与右键
+                bool blockedMove = ClickSuppressor.ShouldSwallow(WM_MOUSEMOVE, now, 0, freezeUntil, suppressUntil, 4000, false, false);
+                bool blockedLeft = ClickSuppressor.ShouldSwallow(WM_LBUTTONDOWN, now, 0, freezeUntil, suppressUntil, 4000, false, false);
+                bool blockedRight = ClickSuppressor.ShouldSwallow(WM_RBUTTONDOWN, now, 0, freezeUntil, suppressUntil, 4000, false, false);
+
+                // 外接物理鼠标活跃时（externalMouseUntil >= now）：移动、左键与右键全部放行
+                long extActiveUntil = 5350;
+                bool passMove = !ClickSuppressor.ShouldSwallow(WM_MOUSEMOVE, now, 0, freezeUntil, suppressUntil, extActiveUntil, false, false);
+                bool passLeft = !ClickSuppressor.ShouldSwallow(WM_LBUTTONDOWN, now, 0, freezeUntil, suppressUntil, extActiveUntil, false, false);
+                bool passRight = !ClickSuppressor.ShouldSwallow(WM_RBUTTONDOWN, now, 0, freezeUntil, suppressUntil, extActiveUntil, false, false);
+
+                return blockedMove && blockedLeft && blockedRight && passMove && passLeft && passRight;
+            }, "外接实体鼠标活跃期仍被防误触冻结拦截");
+
+            CheckBool(sb, "窗口拖拽黑名单：拦截系统截屏与第三方全屏置顶截屏遮罩，放行普通窗口", () =>
+            {
+                const int WS_CAPTION = 0x00C00000;
+                const int WS_THICKFRAME = 0x00040000;
+                const int WS_POPUP = unchecked((int)0x80000000);
+                const int WS_EX_TOPMOST = 0x00000008;
+                const int WS_EX_TOOLWINDOW = 0x00000080;
+
+                var mon = new Native.RECT { Left = 0, Top = 0, Right = 3200, Bottom = 2000 };
+                var full = new Native.RECT { Left = 0, Top = 0, Right = 3200, Bottom = 2000 };
+                var normalRect = new Native.RECT { Left = 200, Top = 120, Right = 1400, Bottom = 920 };
+
+                // 1. Win11 SnippingTool 全屏无边框置顶截屏遮罩
+                bool blockSnipOverlay = SystemWindowTarget.IsNonDraggableWindow(
+                    "WinUIDesktopWin32WindowClass", "SnippingTool", WS_POPUP, WS_EX_TOPMOST, full, mon, true);
+                // 2. Win11 SnippingTool 顶部悬浮工具栏
+                bool blockSnipBar = SystemWindowTarget.IsNonDraggableWindow(
+                    "Xaml_WindowedPopupClass", "SnippingTool", WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW, normalRect, mon, true);
+                // 3. Win10 ScreenClippingHost
+                bool blockScreenClip = SystemWindowTarget.IsNonDraggableWindow(
+                    "ApplicationFrameWindow", "ScreenClippingHost", WS_POPUP, WS_EX_TOPMOST, full, mon, true);
+                // 4. 第三方全屏置顶截屏遮罩（如 SnowShot / Snipaste / PixPin）
+                bool blockThirdPartyOverlay = SystemWindowTarget.IsNonDraggableWindow(
+                    "Qt5QWindowIcon", "SnowShot", WS_POPUP, WS_EX_TOPMOST, full, mon, true);
+                // 5. SnippingTool 普通编辑器主窗口：必须允许拖动
+                bool allowSnipEditor = !SystemWindowTarget.IsNonDraggableWindow(
+                    "WinUIDesktopWin32WindowClass", "SnippingTool", WS_CAPTION | WS_THICKFRAME, 0, normalRect, mon, true);
+                // 6. 普通置顶小窗 / 普通浏览器窗口：必须允许拖动
+                bool allowTopmostSmall = !SystemWindowTarget.IsNonDraggableWindow(
+                    "Chrome_WidgetWin_1", "msedge", WS_THICKFRAME, WS_EX_TOPMOST, normalRect, mon, true);
+
+                return blockSnipOverlay && blockSnipBar && blockScreenClip
+                    && blockThirdPartyOverlay && allowSnipEditor && allowTopmostSmall;
+            }, "系统截屏遮罩拦截或普通窗口放行判定异常");
 
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {

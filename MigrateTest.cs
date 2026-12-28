@@ -26,8 +26,11 @@ namespace EdgePad
             var sa = Settings.Load(a);
             Check(sb, "老 L.tap 改名成 L.tap2 且内容不变", sa.Get("L.tap2").Value == "VolumeMute", ref pass, ref fail);
             Check(sb, "老键 L.tap 已被移除", !sa.Bindings.ContainsKey("L.tap"), ref pass, ref fail);
-            Check(sb, "Schema → 8", sa.Schema == 8, ref pass, ref fail);
+            Check(sb, "Schema → 9", sa.Schema == 9, ref pass, ref fail);
             Check(sb, "圆盘默认长按时间迁移至 400ms", sa.Radial != null && sa.Radial.HoldMs == 400, ref pass, ref fail);
+            Check(sb, "老配置右下角防误触已迁入统一防误触列表",
+                sa.ExtraPalmZones != null && sa.ExtraPalmZones.Count == 1
+                && sa.ExtraPalmZones[0].X1 >= 0.99 && sa.ExtraPalmZones[0].Y1 >= 0.99, ref pass, ref fail);
 
             // A2 老配置的 R.tap=静音 → 先按 v1 清空，再改名。v7 起「右边缘双击=中键」只对
             // 新装用户生效（CreateDefault），老配置一律不动——作者文档写过留空是刻意的防误触设计
@@ -82,7 +85,7 @@ namespace EdgePad
             var sc5 = Settings.Load(c5);
             Check(sb, "Schema 6 + Radial.HoldMs 240 → 升级后 400ms",
                 sc5.Radial != null && sc5.Radial.HoldMs == 400, ref pass, ref fail);
-            Check(sb, "Schema 6 迁移完成后版本号为 8", sc5.Schema == 8, ref pass, ref fail);
+            Check(sb, "Schema 6 迁移完成后版本号为 9", sc5.Schema == 9, ref pass, ref fail);
             Check(sb, "Schema 6 老配置 R.tap2 仍保持留空（不悄悄塞中键）",
                 sc5.Get("R.tap2").Kind == "none", ref pass, ref fail);
 
@@ -93,6 +96,23 @@ namespace EdgePad
             Check(sb, "旧 mouse/middle 收敛为 middleclick", sc6.Get("L.tap2").Kind == "middleclick", ref pass, ref fail);
             Check(sb, "收敛后保留原来的启用状态", sc6.Get("T.tap2").Kind == "middleclick" && !sc6.Get("T.tap2").Enabled, ref pass, ref fail);
             Check(sb, "其它鼠标键（右键）不被误改", sc6.Get("R.tap2").Kind == "mouse" && sc6.Get("R.tap2").Value == "right", ref pass, ref fail);
+
+            // C7 Schema 8 迁移到 9：保留用户已有的自定义防误触区，同时迁入自定义大小的右下角区；
+            // 而 Schema 9 主动清空防误触列表后重新加载不得被悄悄加回
+            string c7 = System.IO.Path.Combine(dir, "c7.json");
+            File.WriteAllText(c7, "{\"Schema\":8,\"PalmX0\":0.68,\"PalmY0\":0.58,\"ExtraPalmZones\":[{\"Name\":\"左上防误触\",\"X0\":0,\"Y0\":0,\"X1\":0.24,\"Y1\":0.30,\"Enabled\":true}],\"Bindings\":{}}");
+            var sc7 = Settings.Load(c7);
+            Check(sb, "Schema 8 升级后右下角迁入列表首项且保留原自定义区",
+                sc7.Schema == 9 && sc7.ExtraPalmZones.Count == 2
+                && Math.Abs(sc7.ExtraPalmZones[0].X0 - 0.68) < 0.01
+                && Math.Abs(sc7.ExtraPalmZones[0].Y0 - 0.58) < 0.01
+                && sc7.ExtraPalmZones[1].Name == "左上防误触", ref pass, ref fail);
+
+            string c8 = System.IO.Path.Combine(dir, "c8.json");
+            File.WriteAllText(c8, "{\"Schema\":9,\"ExtraPalmZones\":[],\"Bindings\":{}}");
+            var sc8 = Settings.Load(c8);
+            Check(sb, "Schema 9 主动清空防误触区后重新加载保持为空",
+                sc8.Schema == 9 && sc8.ExtraPalmZones.Count == 0, ref pass, ref fail);
 
             // D v4 配置原样
             string d = System.IO.Path.Combine(dir, "d.json");
