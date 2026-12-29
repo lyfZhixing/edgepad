@@ -456,6 +456,15 @@
       <!-- 第三栏：右侧上下文检查器 -->
       <Border Grid.Column="2" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="1,0,0,0" Padding="14,12">
         <DockPanel>
+          <!-- 仅在「边缘与角落 / 全板与自录」页显示的触控板方案切换条 -->
+          <DockPanel x:Name="SceneEditBar" DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Button x:Name="BtnNewScene" DockPanel.Dock="Right" Content="+ 新建方案"
+                    Style="{StaticResource GhostButton}" Padding="9,4" FontSize="11" Margin="6,0,0,0"
+                    ToolTip="新建一套触控板方案（可绑定指定程序、最大化/全屏自动切换与视频模式联动）"/>
+            <ComboBox x:Name="CmbEditScene" FontSize="11.5" VerticalAlignment="Center"
+                      ToolTip="选择要查看和编辑的触控板方案（未覆盖的手势自动继承通用方案）"/>
+          </DockPanel>
+
           <!-- 仅在「边缘与角落」页显示的二级分段栏：边缘滑动 / 边缘点击 -->
           <Border x:Name="EdgeSubBar" DockPanel.Dock="Top" Background="#0C0D13" BorderBrush="{StaticResource LineSubtle}"
                   BorderThickness="1" CornerRadius="10" Padding="4" Margin="0,0,0,10">
@@ -484,6 +493,9 @@
     <Border Grid.Row="2" Background="#0D0E14" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,0">
       <DockPanel LastChildFill="True">
         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock x:Name="TxtSceneMode" Text="● 方案：通用" Foreground="#FBBF24" FontSize="11"
+                     VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"
+                     ToolTip="当前生效的触控板情景方案（右键托盘可快速切换）"/>
           <TextBlock x:Name="TxtRadialMode" Text="● 圆盘菜单" Foreground="#A78BFA" FontSize="11"
                      VerticalAlignment="Center" Margin="0,0,10,0" Visibility="Collapsed"
                      ToolTip="底边缘长按双指圆盘菜单已激活"/>

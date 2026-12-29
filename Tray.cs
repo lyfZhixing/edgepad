@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Windows;
 using WF = System.Windows.Forms;
@@ -10,6 +11,7 @@ namespace EdgePad
     {
         private readonly WF.NotifyIcon _icon;
         private readonly WF.ToolStripMenuItem _enabled;
+        private readonly WF.ToolStripMenuItem _sceneMenu;
         private readonly WF.ToolStripMenuItem _video;
         private readonly WF.ToolStripMenuItem _numpad;
         private readonly WF.ToolStripMenuItem _absTouch;
@@ -31,6 +33,7 @@ namespace EdgePad
         public event Action HudClicked;
         public event Action SoundClicked;
         public event Action EnabledToggled;
+        public event Action<string> SceneModeSelected;
         public event Action RestartAsAdminClicked;
         public event Action ExitClicked;
 
@@ -54,6 +57,7 @@ namespace EdgePad
                 Checked = enabled,
                 CheckOnClick = false
             };
+            _sceneMenu = new WF.ToolStripMenuItem("触控板方案");
             _mini = new WF.ToolStripMenuItem("悬浮窗", null, (s, e) => { var h = MiniClicked; if (h != null) h(); })
             {
                 Checked = miniShown,
@@ -99,6 +103,7 @@ namespace EdgePad
             menu.Items.Add(_autoUpdate);
             menu.Items.Add(new WF.ToolStripSeparator());
             menu.Items.Add(_enabled);
+            menu.Items.Add(_sceneMenu);
             menu.Items.Add(_video);
             menu.Items.Add(_numpad);
             menu.Items.Add(_absTouch);
@@ -153,6 +158,56 @@ namespace EdgePad
         public void SetSoundOn(bool on)
         {
             try { _sound.Checked = on; } catch { }
+        }
+
+        /// <summary>刷新托盘右键「触控板方案」子菜单（自动匹配 / 锁定通用 / 各自定义方案）。</summary>
+        public void UpdateSceneMenu(List<SceneProfile> profiles, string activeMode, SceneProfile effective)
+        {
+            try
+            {
+                string mode = string.IsNullOrWhiteSpace(activeMode) ? "auto" : activeMode.Trim();
+                bool isAuto = string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase);
+                bool isGlobal = string.Equals(mode, "global", StringComparison.OrdinalIgnoreCase);
+
+                _sceneMenu.DropDownItems.Clear();
+
+                string autoTitle = isAuto && effective != null
+                    ? ("自动匹配（当前：" + effective.Name + "）")
+                    : "自动匹配（按程序/最大化/全屏）";
+                var miAuto = new WF.ToolStripMenuItem(autoTitle, null, (s, e) => { var h = SceneModeSelected; if (h != null) h("auto"); })
+                {
+                    Checked = isAuto
+                };
+                _sceneMenu.DropDownItems.Add(miAuto);
+
+                var miGlobal = new WF.ToolStripMenuItem("通用方案（锁定）", null, (s, e) => { var h = SceneModeSelected; if (h != null) h("global"); })
+                {
+                    Checked = isGlobal
+                };
+                _sceneMenu.DropDownItems.Add(miGlobal);
+
+                if (profiles != null && profiles.Count > 0)
+                {
+                    _sceneMenu.DropDownItems.Add(new WF.ToolStripSeparator());
+                    for (int i = 0; i < profiles.Count; i++)
+                    {
+                        var p = profiles[i];
+                        if (p == null) continue;
+                        string id = p.Id;
+                        bool lockedHere = string.Equals(mode, id, StringComparison.Ordinal);
+                        bool activeAuto = isAuto && effective != null && string.Equals(effective.Id, id, StringComparison.Ordinal);
+                        string tag = SceneTriggerModes.ShortTag(p.TriggerMode);
+                        string label = p.Name + "  [" + tag + (p.AutoVideoMode ? "·视频" : "") + "]";
+                        if (activeAuto) label += "  ●";
+                        var item = new WF.ToolStripMenuItem(label, null, (s, e) => { var h = SceneModeSelected; if (h != null) h(id); })
+                        {
+                            Checked = lockedHere
+                        };
+                        _sceneMenu.DropDownItems.Add(item);
+                    }
+                }
+            }
+            catch { }
         }
 
         /// <summary>发现新版本后把菜单入口改成“更新到 vX”，没发现时恢复“检查更新…”。</summary>

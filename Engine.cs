@@ -1750,7 +1750,15 @@ namespace EdgePad
             if (spec.Kind == "middleclick") return MiddleClick();
             if (spec.Kind == "none" || string.IsNullOrEmpty(spec.Value)) return false;
             if (spec.Kind == "mouse") return MouseAction.Click(spec.Value);
-            if (spec.Kind == "keys") return KeySender.SendChord(spec.Value);
+            if (spec.Kind == "keys")
+            {
+                // 窗口贴左/右半屏走原生 Win32 幂等贴边，避免 Windows Win+Left/Right 循环把已贴左窗口甩到右半屏
+                if (string.Equals(spec.Value, "Win+Left", StringComparison.OrdinalIgnoreCase))
+                    return ForegroundApp.SnapForegroundHalf(left: true) || KeySender.SendChord(spec.Value);
+                if (string.Equals(spec.Value, "Win+Right", StringComparison.OrdinalIgnoreCase))
+                    return ForegroundApp.SnapForegroundHalf(left: false) || KeySender.SendChord(spec.Value);
+                return KeySender.SendChord(spec.Value);
+            }
             if (spec.Kind == "scroll")
             {
                 if (spec.Value == "up") return Wheel(1);

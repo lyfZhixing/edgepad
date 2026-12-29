@@ -2564,6 +2564,133 @@ namespace EdgePad
                 return defOff && persisted;
             }, "PAD.z/PAD.s 或未登记键关闭开关后未写回 Bindings，重绘时会回弹为开启");
 
+            CheckBool(sb, "多触控板情景方案：最大化/全屏/程序匹配优先级、槽位继承、手动锁定与方案往返", () =>
+            {
+                var s = Settings.CreateDefault();
+                var maxScene = new SceneProfile
+                {
+                    Id = "sc_max",
+                    Name = "最大化办公",
+                    Enabled = true,
+                    TriggerMode = SceneTriggerModes.Maximized,
+                    Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal)
+                    {
+                        ["L.tap2"] = Actions.FromPreset("taskview")
+                    }
+                };
+                var fullVideo = new SceneProfile
+                {
+                    Id = "sc_vid",
+                    Name = "全屏观影",
+                    Enabled = true,
+                    TriggerMode = SceneTriggerModes.Fullscreen,
+                    Processes = new List<string> { "potplayer64", "chrome" },
+                    AutoVideoMode = true
+                };
+                s.SceneProfiles.Add(maxScene);
+                s.SceneProfiles.Add(fullVideo);
+
+                // 1. 非最大化普通窗口 -> 通用方案（null）
+                bool normalGlobal = SceneManager.Match(s, "chrome", false, false) == null;
+                // 2. 最大化窗口 -> 命中最大化方案，槽位覆盖生效且未覆盖槽位继承通用方案
+                var mMax = SceneManager.Match(s, "notepad", true, false);
+                s.EffectiveScene = mMax;
+                bool maxOk = ReferenceEquals(mMax, maxScene)
+                    && s.Get("L.tap2").Value == "Win+Tab"
+                    && s.Get("L.up").Value == s.GetBase("L.up").Value;
+                // 3. 指定程序全屏 -> 优先于通用最大化方案
+                var mFull = SceneManager.Match(s, "potplayer64", true, true);
+                bool fullWins = ReferenceEquals(mFull, fullVideo);
+                // 4. 手动锁定方案 & 锁定通用方案
+                s.ActiveSceneMode = "sc_max";
+                bool lockMax = ReferenceEquals(SceneManager.Match(s, "potplayer64", true, true), maxScene);
+                s.ActiveSceneMode = "global";
+                bool lockGlobal = SceneManager.Match(s, "potplayer64", true, true) == null;
+                // 5. GestureProfile 往返保留 SceneProfiles
+                s.ActiveSceneMode = "auto";
+                var prof = GestureProfile.Parse(GestureProfile.FromSettings(s).ToJson());
+                var dst = Settings.CreateDefault();
+                prof.ApplyTo(dst);
+                bool roundtripOk = dst.SceneProfiles != null && dst.SceneProfiles.Count == 2
+                    && dst.SceneProfiles[1].AutoVideoMode
+                    && dst.SceneProfiles[1].Processes.Count == 2;
+
+                // 6. 窗口状态分类：最大化覆工作区但不覆全屏，全屏覆整块显示器
+                const int WS_CAPTION = 0x00C00000;
+                const int WS_POPUP = unchecked((int)0x80000000);
+                var mon = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1080 };
+                var work = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1032 };
+                bool isMax1, isFull1, isMax2, isFull2;
+                ForegroundApp.ClassifyWindowState(true, WS_CAPTION, work, mon, work, true, out isMax1, out isFull1);
+                ForegroundApp.ClassifyWindowState(false, WS_POPUP, mon, mon, work, true, out isMax2, out isFull2);
+                bool classifyOk = isMax1 && !isFull1 && !isMax2 && isFull2;
+
+                return normalGlobal && maxOk && fullWins && lockMax && lockGlobal && roundtripOk && classifyOk;
+            }, "多触控板情景方案匹配、槽位继承或窗口状态分类异常");
+
+            CheckBool(sb, "情景方案联动视频模式：全屏自动进出且不干扰手动开启的视频模式", () =>
+            {
+                bool origVideo = VideoMode.On;
+                SceneManager.ResetRuntime();
+                VideoMode.Set(false);
+                try
+                {
+                    var s = Settings.CreateDefault();
+                    s.SceneProfiles.Add(new SceneProfile
+                    {
+                        Id = "sc_vid",
+                        Name = "全屏观影",
+                        Enabled = true,
+                        TriggerMode = SceneTriggerModes.Fullscreen,
+                        Processes = new List<string> { "potplayer64" },
+                        AutoVideoMode = true
+                    });
+
+                    // 进入全屏播放器 -> 自动开启视频模式
+                    var fsState = new ForegroundWindowState { Hwnd = new IntPtr(101), ProcessName = "potplayer64", IsFullscreen = true };
+                    SceneManager.Evaluate(s, fsState, dryRun: true);
+                    bool autoEntered = VideoMode.On && SceneManager.VideoAutoActivated;
+
+                    // 切到普通非全屏窗口 -> 自动退出视频模式
+                    var normState = new ForegroundWindowState { Hwnd = new IntPtr(202), ProcessName = "notepad" };
+                    SceneManager.Evaluate(s, normState, dryRun: true);
+                    bool autoExited = !VideoMode.On && !SceneManager.VideoAutoActivated;
+
+                    // 用户手动开启视频模式 -> 切到普通窗口时不应被自动关闭
+                    SceneManager.OnManualVideoModeChanged(true, normState.Hwnd, "");
+                    VideoMode.Set(true);
+                    SceneManager.Evaluate(s, normState, dryRun: true);
+                    bool manualPreserved = VideoMode.On;
+
+                    return autoEntered && autoExited && manualPreserved;
+                }
+                finally
+                {
+                    SceneManager.ResetRuntime();
+                    VideoMode.Set(origVideo);
+                }
+            }, "情景方案自动联动视频模式异常");
+
+            CheckBool(sb, "窗口幂等贴左/右半屏：精准对齐工作区并补偿 DWM 隐形边框且重复调用不跳反", () =>
+            {
+                var work = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1032 };
+                var win = new Native.RECT { Left = 100, Top = 100, Right = 900, Bottom = 700 };
+                var ext = new Native.RECT { Left = 107, Top = 100, Right = 893, Bottom = 693 }; // 左右底各 7px 隐形阴影
+
+                var rLeft = ForegroundApp.ComputeSnapHalfRect(work, win, ext, true, left: true);
+                var rLeft2 = ForegroundApp.ComputeSnapHalfRect(work, rLeft,
+                    new Native.RECT { Left = rLeft.Left + 7, Top = rLeft.Top, Right = rLeft.Right - 7, Bottom = rLeft.Bottom - 7 },
+                    true, left: true);
+                var rRight = ForegroundApp.ComputeSnapHalfRect(work, rLeft,
+                    new Native.RECT { Left = rLeft.Left + 7, Top = rLeft.Top, Right = rLeft.Right - 7, Bottom = rLeft.Bottom - 7 },
+                    true, left: false);
+
+                bool leftOk = rLeft.Left == -7 && rLeft.Top == 0 && rLeft.Right == 967 && rLeft.Bottom == 1039;
+                bool idempotentLeft = rLeft2.Left == rLeft.Left && rLeft2.Right == rLeft.Right;
+                bool rightOk = rRight.Left == 953 && rRight.Top == 0 && rRight.Right == 1927 && rRight.Bottom == 1039;
+                return leftOk && idempotentLeft && rightOk;
+            }, "窗口幂等贴左/右半屏坐标或 DWM 边框补偿异常");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());

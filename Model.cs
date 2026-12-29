@@ -305,6 +305,14 @@ namespace EdgePad
         public Dictionary<string, ActionSpec> Bindings { get; set; } = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
         public RadialSettings Radial { get; set; } = RadialSettings.CreateDefault();
 
+        // 多套触控板情景方案（按程序/最大化/全屏自动切换，或手动锁定）
+        public List<SceneProfile> SceneProfiles { get; set; } = new List<SceneProfile>();
+        public string ActiveSceneMode { get; set; } = "auto";  // "auto" / "global" / "<sceneId>"
+
+        /// <summary>运行期当前生效的情景方案（null = 使用通用方案），不持久化。</summary>
+        [System.Text.Json.Serialization.JsonIgnore]
+        public SceneProfile EffectiveScene { get; set; }
+
         public static string Path
         {
             get
@@ -373,11 +381,72 @@ namespace EdgePad
             return s;
         }
 
+        /// <summary>获取当前生效方案（含情景覆盖）的绑定动作。</summary>
         public ActionSpec Get(string key)
+        {
+            ActionSpec a;
+            var sc = EffectiveScene;
+            if (sc != null && sc.Bindings != null && sc.Bindings.TryGetValue(key, out a) && a != null)
+                return a;
+            if (Bindings != null && Bindings.TryGetValue(key, out a) && a != null) return a;
+            return Actions.None();
+        }
+
+        /// <summary>获取「通用方案」的基础绑定（不受当前运行期自动切换的情景影响）。</summary>
+        public ActionSpec GetBase(string key)
         {
             ActionSpec a;
             if (Bindings != null && Bindings.TryGetValue(key, out a) && a != null) return a;
             return Actions.None();
+        }
+
+        /// <summary>获取指定方案下的绑定（scene == null 表示通用方案），同时返回是否继承自通用方案。</summary>
+        public ActionSpec GetForScene(SceneProfile scene, string key, out bool inherited)
+        {
+            if (scene != null && scene.Bindings != null)
+            {
+                ActionSpec ov;
+                if (scene.Bindings.TryGetValue(key, out ov) && ov != null)
+                {
+                    inherited = false;
+                    return ov;
+                }
+                inherited = true;
+                return GetBase(key);
+            }
+            inherited = false;
+            return GetBase(key);
+        }
+
+        public void SetForScene(SceneProfile scene, string key, ActionSpec spec)
+        {
+            if (scene != null)
+            {
+                if (scene.Bindings == null) scene.Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
+                scene.Bindings[key] = spec;
+                return;
+            }
+            Set(key, spec);
+        }
+
+        public ActionSpec SetEnabledForScene(SceneProfile scene, string key, bool enabled)
+        {
+            if (scene != null)
+            {
+                bool inherited;
+                var cur = GetForScene(scene, key, out inherited);
+                var target = inherited ? cur.Clone() : cur;
+                target.Enabled = enabled;
+                SetForScene(scene, key, target);
+                return target;
+            }
+            return SetEnabled(key, enabled);
+        }
+
+        public bool ClearOverrideForScene(SceneProfile scene, string key)
+        {
+            if (scene == null || scene.Bindings == null) return false;
+            return scene.Bindings.Remove(key);
         }
 
         public void Set(string key, ActionSpec spec)
@@ -389,7 +458,7 @@ namespace EdgePad
         /// <summary>切换指定绑定键的启用状态并写回字典，避免未登记键仅修改临时对象导致重绘后回弹。</summary>
         public ActionSpec SetEnabled(string key, bool enabled)
         {
-            var spec = Get(key);
+            var spec = GetBase(key);
             spec.Enabled = enabled;
             Set(key, spec);
             return spec;
@@ -413,6 +482,13 @@ namespace EdgePad
             if (s == null) return CreateDefault();
 
             if (s.Bindings == null) s.Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
+            if (s.SceneProfiles == null) s.SceneProfiles = new List<SceneProfile>();
+            for (int i = s.SceneProfiles.Count - 1; i >= 0; i--)
+            {
+                if (s.SceneProfiles[i] == null) s.SceneProfiles.RemoveAt(i);
+                else s.SceneProfiles[i].Normalize();
+            }
+            if (string.IsNullOrWhiteSpace(s.ActiveSceneMode)) s.ActiveSceneMode = "auto";
             if (s.ExtraPalmZones == null) s.ExtraPalmZones = new List<PalmZoneRect>();
             for (int i = s.ExtraPalmZones.Count - 1; i >= 0; i--)
             {

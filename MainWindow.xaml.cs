@@ -33,6 +33,10 @@ namespace EdgePad
         private long _lastReportTicks;
         private double _gapP50, _procP50, _procP99;
         private string _tab = "edge";
+        private string _editSceneId;             // null = 编辑通用方案，否则为正在编辑的 SceneProfile.Id
+        private bool _syncingSceneUi;
+        private long _lastScenePollMs;
+        private ForegroundWindowState _lastFgState;
         private string _radialSelectedProfileId = "global";
         private int _radialSelectedSector = 2;
         private bool _radialAdvExpanded;
@@ -112,6 +116,7 @@ namespace EdgePad
             RadialMenuMode.Changed += OnRadialModeChanged;
             RadialMenuMode.StateUpdated += OnRadialStateUpdated;
             RadialMenuMode.ActionExecuted += OnRadialActionExecuted;
+            SceneManager.ActiveChanged += OnActiveSceneChanged;
             LogTrace("== EdgePad 启动 ==");
 
             ApplySettings();
@@ -138,7 +143,7 @@ namespace EdgePad
             BtnDotVideo.PreviewMouseLeftButtonDown += (s, e) =>
             {
                 e.Handled = true;
-                VideoMode.Toggle();
+                ToggleVideoModeManual();
             };
             BtnDotNumpad.PreviewMouseLeftButtonDown += (s, e) =>
             {
@@ -221,6 +226,8 @@ namespace EdgePad
 
             TabEdge.Click += (s, e) => SetTab("edge");
             TabTap.Click += (s, e) => SetTab("tap");
+            CmbEditScene.SelectionChanged += OnEditSceneSelectionChanged;
+            BtnNewScene.Click += OnNewSceneClick;
             SetTab(_engine.S.LastTab == "radial" ? "radial"
                  : _engine.S.LastTab == "numpad" ? "numpad"
                  : _engine.S.LastTab == "abstouch" ? "abstouch"
@@ -531,6 +538,18 @@ namespace EdgePad
                 }
             }
 
+            // 每 250ms 检测一次前台窗口（程序/最大化/全屏），驱动多情景方案自动切换与视频模式联动
+            if (nowMs - _lastScenePollMs >= 250)
+            {
+                _lastScenePollMs = nowMs;
+                bool hasScenes = _engine.S.SceneProfiles != null && _engine.S.SceneProfiles.Count > 0;
+                if (_engine.S.Enabled && (hasScenes || _engine.S.EffectiveScene != null))
+                {
+                    _lastFgState = ForegroundApp.GetForegroundWindowState();
+                    SceneManager.Evaluate(_engine.S, _lastFgState);
+                }
+            }
+
             // 每 30 秒后台刷新一次无线触摸板电量
             if (_source.DeviceCount > 0 && nowMs - _lastBatteryPollMs >= 30000)
                 PollBatteryAsync();
@@ -588,7 +607,8 @@ namespace EdgePad
             _tray.MiniClicked += ToggleMini;
             _tray.UpdateClicked += () => { ShowMain(); OnUpdateClick(null, null); };
             _tray.AutoUpdateToggled += OnAutoUpdateToggled;
-            _tray.VideoModeClicked += () => VideoMode.Toggle();
+            _tray.VideoModeClicked += ToggleVideoModeManual;
+            _tray.SceneModeSelected += OnTraySceneModeSelected;
             _tray.NumpadModeClicked += () => NumpadMode.Toggle("托盘菜单");
             _tray.AbsTouchModeClicked += () => AbsoluteTouchMode.Toggle("托盘菜单");
             _tray.HudClicked += () => { ChkHud.IsChecked = !_engine.S.HudVisible; };
@@ -840,6 +860,77 @@ namespace EdgePad
             {
                 _tray.SetHudShown(_engine.S.HudVisible);
                 _tray.SetSoundOn(_engine.S.SoundFeedback);
+                _tray.UpdateSceneMenu(_engine.S.SceneProfiles, _engine.S.ActiveSceneMode, _engine.S.EffectiveScene);
+            }
+            SyncSceneStatusUi();
+        }
+
+        private void ToggleVideoModeManual()
+        {
+            bool next = !VideoMode.On;
+            string activeId = _engine.S.EffectiveScene != null ? _engine.S.EffectiveScene.Id : "";
+            SceneManager.OnManualVideoModeChanged(next, _lastFgState.Hwnd, activeId);
+            VideoMode.Set(next);
+        }
+
+        private void OnTraySceneModeSelected(string mode)
+        {
+            SetActiveSceneMode(mode);
+        }
+
+        private void SetActiveSceneMode(string mode)
+        {
+            _engine.S.ActiveSceneMode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode.Trim();
+            _engine.S.Save();
+            _lastFgState = ForegroundApp.GetForegroundWindowState();
+            SceneManager.Evaluate(_engine.S, _lastFgState);
+            UpdateTrayState();
+            SyncSceneEditBar();
+            if (_tab == "edge" || _tab == "tap" || _tab == "pad") BuildBindings();
+            GestureHud.Refresh(_engine.S);
+
+            string desc = string.Equals(_engine.S.ActiveSceneMode, "auto", StringComparison.OrdinalIgnoreCase)
+                ? "触控板方案：自动匹配"
+                : string.Equals(_engine.S.ActiveSceneMode, "global", StringComparison.OrdinalIgnoreCase)
+                    ? "触控板方案：已锁定通用方案"
+                    : ("触控板方案：已锁定「" + (_engine.S.EffectiveScene != null ? _engine.S.EffectiveScene.Name : "通用") + "」");
+            OnNotify(desc);
+            Toast.Show("触控板方案已切换", desc);
+        }
+
+        private void OnActiveSceneChanged(SceneProfile scene, string reason)
+        {
+            if (!Dispatcher.CheckAccess())
+            {
+                Dispatcher.BeginInvoke(new Action(() => OnActiveSceneChanged(scene, reason)));
+                return;
+            }
+            SyncSceneStatusUi();
+            if (_tray != null) _tray.UpdateSceneMenu(_engine.S.SceneProfiles, _engine.S.ActiveSceneMode, scene);
+            GestureHud.Refresh(_engine.S);
+            LogTrace("触控板方案切换 → " + (scene != null ? scene.Name : "通用方案") + "（" + reason + "）");
+        }
+
+        private void SyncSceneStatusUi()
+        {
+            if (TxtSceneMode == null) return;
+            var eff = _engine.S.EffectiveScene;
+            string mode = string.IsNullOrWhiteSpace(_engine.S.ActiveSceneMode) ? "auto" : _engine.S.ActiveSceneMode;
+            bool lockedGlobal = string.Equals(mode, "global", StringComparison.OrdinalIgnoreCase);
+            if (eff != null)
+            {
+                bool locked = !string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase);
+                TxtSceneMode.Text = "● 方案：" + eff.Name + (locked ? "（锁定）" : "（自动）");
+                TxtSceneMode.Visibility = Visibility.Visible;
+            }
+            else if (lockedGlobal && _engine.S.SceneProfiles != null && _engine.S.SceneProfiles.Count > 0)
+            {
+                TxtSceneMode.Text = "● 方案：通用（锁定）";
+                TxtSceneMode.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TxtSceneMode.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -1805,6 +1896,11 @@ namespace EdgePad
             else TxtStageTitle.Text = "触控板交互画布";
             PadLegend.Visibility = (_tab == "edge" || _tab == "tap" || _tab == "video") ? Visibility.Visible : Visibility.Collapsed;
 
+            // 右侧方案切换条（边缘/角落/全板页显示）
+            bool showSceneBar = _tab == "edge" || _tab == "tap" || _tab == "pad";
+            SceneEditBar.Visibility = showSceneBar ? Visibility.Visible : Visibility.Collapsed;
+            if (showSceneBar) SyncSceneEditBar();
+
             // 右侧二级分段条（仅边缘与角落页显示）
             EdgeSubBar.Visibility = (_tab == "edge" || _tab == "tap") ? Visibility.Visible : Visibility.Collapsed;
             var accentLight = (Brush)FindResource("AccentLight");
@@ -1896,6 +1992,13 @@ namespace EdgePad
             {
                 BuildSyncInspector(textBrush, subBrush, dimBrush, accentBrush);
                 return;
+            }
+
+            // 若正在编辑自定义情景方案，在检查器顶部展示方案规则卡片
+            var editingScene = GetEditingScene();
+            if (editingScene != null)
+            {
+                BindingsPanel.Children.Add(BuildSceneRuleCard(editingScene, textBrush, subBrush, dimBrush, accentBrush));
             }
 
             if (_tab == "pad")
@@ -2067,16 +2170,381 @@ namespace EdgePad
             return "双指轨迹";
         }
 
+        private SceneProfile GetEditingScene()
+        {
+            if (string.IsNullOrEmpty(_editSceneId)) return null;
+            var found = SceneManager.FindById(_engine.S, _editSceneId);
+            if (found == null) _editSceneId = null;
+            return found;
+        }
+
+        private void SyncSceneEditBar()
+        {
+            if (CmbEditScene == null) return;
+            _syncingSceneUi = true;
+            try
+            {
+                if (_engine.S.SceneProfiles == null) _engine.S.SceneProfiles = new List<SceneProfile>();
+                CmbEditScene.Items.Clear();
+                string mode = string.IsNullOrWhiteSpace(_engine.S.ActiveSceneMode) ? "auto" : _engine.S.ActiveSceneMode;
+                string globalLabel = string.Equals(mode, "global", StringComparison.OrdinalIgnoreCase)
+                    ? "★ 通用方案（当前已锁定）"
+                    : "★ 通用方案（默认兜底）";
+                CmbEditScene.Items.Add(globalLabel);
+
+                int selIdx = 0;
+                for (int i = 0; i < _engine.S.SceneProfiles.Count; i++)
+                {
+                    var sp = _engine.S.SceneProfiles[i];
+                    if (sp == null) continue;
+                    string tag = SceneTriggerModes.ShortTag(sp.TriggerMode) + (sp.AutoVideoMode ? "·视频" : "");
+                    string mark = !sp.Enabled ? " [停用]"
+                        : (string.Equals(mode, sp.Id, StringComparison.Ordinal) ? " [锁定]"
+                        : (_engine.S.EffectiveScene != null && string.Equals(_engine.S.EffectiveScene.Id, sp.Id, StringComparison.Ordinal) ? " ●" : ""));
+                    CmbEditScene.Items.Add(sp.Name + "（" + tag + "）" + mark);
+                    if (string.Equals(sp.Id, _editSceneId, StringComparison.Ordinal)) selIdx = CmbEditScene.Items.Count - 1;
+                }
+                CmbEditScene.SelectedIndex = selIdx;
+                if (selIdx == 0) _editSceneId = null;
+            }
+            finally
+            {
+                _syncingSceneUi = false;
+            }
+        }
+
+        private void OnEditSceneSelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_syncingSceneUi || CmbEditScene == null) return;
+            int idx = CmbEditScene.SelectedIndex;
+            if (idx <= 0 || _engine.S.SceneProfiles == null || idx - 1 >= _engine.S.SceneProfiles.Count)
+                _editSceneId = null;
+            else
+                _editSceneId = _engine.S.SceneProfiles[idx - 1].Id;
+            BuildBindings();
+        }
+
+        private void OnNewSceneClick(object sender, RoutedEventArgs e)
+        {
+            if (_engine.S.SceneProfiles == null) _engine.S.SceneProfiles = new List<SceneProfile>();
+            if (_engine.S.SceneProfiles.Count >= 24)
+            {
+                OnNotify("最多支持创建 24 套触控板方案");
+                return;
+            }
+            int num = _engine.S.SceneProfiles.Count + 1;
+            var sp = new SceneProfile
+            {
+                Name = "自定义方案 " + num,
+                Enabled = true,
+                TriggerMode = SceneTriggerModes.Maximized
+            };
+            sp.Normalize();
+            _engine.S.SceneProfiles.Add(sp);
+            _editSceneId = sp.Id;
+            _engine.S.Save();
+            SyncSceneEditBar();
+            UpdateTrayState();
+            BuildBindings();
+            OnNotify("已新建触控板方案「" + sp.Name + "」");
+        }
+
+        private UIElement BuildSceneRuleCard(SceneProfile sp, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            var card = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x16, 0x18, 0x26)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x3B, 0x33, 0x66)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var root = new StackPanel();
+
+            // 顶行：方案名 + 启用开关
+            var topDock = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var swEnable = new CheckBox
+            {
+                Style = (Style)FindResource("Switch"),
+                IsChecked = sp.Enabled,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "启用/停用该方案的自动匹配"
+            };
+            swEnable.Checked += (s, e) => { sp.Enabled = true; _engine.S.Save(); SyncSceneEditBar(); UpdateTrayState(); };
+            swEnable.Unchecked += (s, e) => { sp.Enabled = false; _engine.S.Save(); SyncSceneEditBar(); UpdateTrayState(); };
+            DockPanel.SetDock(swEnable, Dock.Right);
+            topDock.Children.Add(swEnable);
+
+            var tbName = new TextBox
+            {
+                Text = sp.Name,
+                Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
+                Foreground = textBrush,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(7, 3, 7, 3),
+                FontSize = 12,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            tbName.LostFocus += (s, e) =>
+            {
+                string n = (tbName.Text ?? "").Trim();
+                if (!string.IsNullOrEmpty(n) && n != sp.Name)
+                {
+                    sp.Name = n;
+                    _engine.S.Save();
+                    SyncSceneEditBar();
+                    UpdateTrayState();
+                }
+            };
+            topDock.Children.Add(tbName);
+            root.Children.Add(topDock);
+
+            // 触发条件选择
+            var trigDock = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+            var lblTrig = new TextBlock
+            {
+                Text = "自动触发",
+                Foreground = subBrush,
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            DockPanel.SetDock(lblTrig, Dock.Left);
+            trigDock.Children.Add(lblTrig);
+
+            string[] modes =
+            {
+                SceneTriggerModes.Maximized,
+                SceneTriggerModes.Fullscreen,
+                SceneTriggerModes.MaximizedOrFullscreen,
+                SceneTriggerModes.Any,
+                SceneTriggerModes.Manual
+            };
+            var cmbTrig = new ComboBox { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            int curTrigIdx = 0;
+            string curMode = SceneTriggerModes.Normalize(sp.TriggerMode);
+            for (int i = 0; i < modes.Length; i++)
+            {
+                cmbTrig.Items.Add(SceneTriggerModes.DisplayName(modes[i]));
+                if (modes[i] == curMode) curTrigIdx = i;
+            }
+            cmbTrig.SelectedIndex = curTrigIdx;
+            cmbTrig.SelectionChanged += (s, e) =>
+            {
+                int idx = cmbTrig.SelectedIndex;
+                if (idx >= 0 && idx < modes.Length)
+                {
+                    sp.TriggerMode = modes[idx];
+                    _engine.S.Save();
+                    SyncSceneEditBar();
+                    UpdateTrayState();
+                }
+            };
+            trigDock.Children.Add(cmbTrig);
+            root.Children.Add(trigDock);
+
+            // 匹配程序列表 + 运行中程序拾取按钮
+            var procDock = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+            var btnPick = new Button
+            {
+                Content = "+ 拾取程序",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(7, 3, 7, 3),
+                FontSize = 10.5,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(btnPick, Dock.Right);
+            procDock.Children.Add(btnPick);
+
+            var tbProc = new TextBox
+            {
+                Text = sp.Processes != null && sp.Processes.Count > 0 ? string.Join(", ", sp.Processes) : "",
+                Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
+                Foreground = textBrush,
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(7, 3, 7, 3),
+                FontSize = 11.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                ToolTip = "填进程名（如 potplayer64, chrome, msedge, code），逗号分隔；留空表示匹配任意程序"
+            };
+            Action saveProcs = () =>
+            {
+                var list = new List<string>();
+                string raw = tbProc.Text ?? "";
+                foreach (var part in raw.Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string np = ForegroundApp.NormalizeProc(part);
+                    if (!string.IsNullOrEmpty(np)) list.Add(np);
+                }
+                sp.Processes = list;
+                sp.Normalize();
+                tbProc.Text = sp.Processes.Count > 0 ? string.Join(", ", sp.Processes) : "";
+                _engine.S.Save();
+                UpdateTrayState();
+            };
+            tbProc.LostFocus += (s, e) => saveProcs();
+            procDock.Children.Add(tbProc);
+
+            btnPick.Click += (s, e) =>
+            {
+                var running = ForegroundApp.ListRunningAppProcesses();
+                var ctx = new ContextMenu();
+                if (running.Count == 0)
+                {
+                    ctx.Items.Add(new MenuItem { Header = "未检测到其他运行中窗口", IsEnabled = false });
+                }
+                else
+                {
+                    foreach (var p in running)
+                    {
+                        string procName = p;
+                        var mi = new MenuItem { Header = procName };
+                        mi.Click += (ms, me) =>
+                        {
+                            if (sp.Processes == null) sp.Processes = new List<string>();
+                            if (!sp.Processes.Exists(x => string.Equals(x, procName, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                sp.Processes.Add(procName);
+                                sp.Normalize();
+                                tbProc.Text = string.Join(", ", sp.Processes);
+                                _engine.S.Save();
+                                UpdateTrayState();
+                            }
+                        };
+                        ctx.Items.Add(mi);
+                    }
+                }
+                ctx.PlacementTarget = btnPick;
+                ctx.IsOpen = true;
+            };
+            root.Children.Add(procDock);
+
+            root.Children.Add(new TextBlock
+            {
+                Text = "进程名逗号分隔（留空 = 任意程序）；例如全屏观影可填 potplayer64, chrome, msedge",
+                Foreground = dimBrush,
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 7)
+            });
+
+            // 联动视频模式开关
+            var vidRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+            var chkAutoVid = new CheckBox
+            {
+                IsChecked = sp.AutoVideoMode,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 1, 7, 0)
+            };
+            chkAutoVid.Checked += (s, e) => { sp.AutoVideoMode = true; _engine.S.Save(); SyncSceneEditBar(); UpdateTrayState(); };
+            chkAutoVid.Unchecked += (s, e) => { sp.AutoVideoMode = false; _engine.S.Save(); SyncSceneEditBar(); UpdateTrayState(); };
+            DockPanel.SetDock(chkAutoVid, Dock.Left);
+            vidRow.Children.Add(chkAutoVid);
+            var lblAutoVid = new TextBlock
+            {
+                Text = "匹配时自动开启视频模式（离开窗口或退出全屏自动退出）",
+                Foreground = new SolidColorBrush(Color.FromRgb(0xC5, 0xCA, 0xDE)),
+                FontSize = 11.2,
+                TextWrapping = TextWrapping.Wrap,
+                Cursor = System.Windows.Input.Cursors.Hand
+            };
+            lblAutoVid.MouseLeftButtonUp += (s, e) => chkAutoVid.IsChecked = !(chkAutoVid.IsChecked == true);
+            vidRow.Children.Add(lblAutoVid);
+            root.Children.Add(vidRow);
+
+            // 底部操作按钮：锁定/自动、复制、删除
+            var btnRow = new WrapPanel();
+            bool isLockedHere = string.Equals(_engine.S.ActiveSceneMode, sp.Id, StringComparison.Ordinal);
+            var btnUse = new Button
+            {
+                Content = isLockedHere ? "取消锁定（切回自动）" : "立即锁定此方案",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(8, 3, 8, 3),
+                FontSize = 10.8,
+                Foreground = isLockedHere ? new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24)) : accentBrush,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            btnUse.Click += (s, e) => SetActiveSceneMode(isLockedHere ? "auto" : sp.Id);
+            btnRow.Children.Add(btnUse);
+
+            var btnDup = new Button
+            {
+                Content = "复制",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(8, 3, 8, 3),
+                FontSize = 10.8,
+                Margin = new Thickness(0, 0, 6, 0)
+            };
+            btnDup.Click += (s, e) =>
+            {
+                if (_engine.S.SceneProfiles.Count >= 24) return;
+                var copy = sp.Clone();
+                copy.Id = "";
+                copy.Name = sp.Name + " 副本";
+                copy.Normalize();
+                _engine.S.SceneProfiles.Add(copy);
+                _editSceneId = copy.Id;
+                _engine.S.Save();
+                SyncSceneEditBar();
+                UpdateTrayState();
+                BuildBindings();
+                OnNotify("已复制方案「" + copy.Name + "」");
+            };
+            btnRow.Children.Add(btnDup);
+
+            var btnDel = new Button
+            {
+                Content = "删除方案",
+                Style = (Style)FindResource("GhostButton"),
+                Padding = new Thickness(8, 3, 8, 3),
+                FontSize = 10.8,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71))
+            };
+            btnDel.Click += (s, e) =>
+            {
+                var r = MessageBox.Show(this, "确定删除方案「" + sp.Name + "」？", "删除方案",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question);
+                if (r != MessageBoxResult.Yes) return;
+                _engine.S.SceneProfiles.Remove(sp);
+                if (string.Equals(_engine.S.ActiveSceneMode, sp.Id, StringComparison.Ordinal))
+                    _engine.S.ActiveSceneMode = "auto";
+                _editSceneId = null;
+                _engine.S.Save();
+                SceneManager.Evaluate(_engine.S, ForegroundApp.GetForegroundWindowState());
+                SyncSceneEditBar();
+                UpdateTrayState();
+                BuildBindings();
+                OnNotify("已删除方案「" + sp.Name + "」");
+            };
+            btnRow.Children.Add(btnDel);
+
+            root.Children.Add(btnRow);
+            card.Child = root;
+            return card;
+        }
+
         private UIElement BuildBindingRow(BindingDef def, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
         {
-            var spec = _engine.S.Get(def.Key);
+            var editScene = GetEditingScene();
+            bool inherited;
+            var spec = _engine.S.GetForScene(editScene, def.Key, out inherited);
             bool isNone = spec.Kind == "none";
             bool isThree = BindingDefs.IsThreeFinger(def.Key);
 
             var bgNormal = new SolidColorBrush(Color.FromRgb(0x17, 0x19, 0x24));
             var bgHover = new SolidColorBrush(Color.FromRgb(0x1D, 0x20, 0x2F));
-            var bdNormal = new SolidColorBrush(isThree ? Color.FromRgb(0x40, 0x33, 0x1D) : Color.FromRgb(0x23, 0x26, 0x38));
-            var bdHover = new SolidColorBrush(isThree ? Color.FromRgb(0x69, 0x4B, 0x1A) : Color.FromRgb(0x36, 0x3B, 0x57));
+            var bdNormal = new SolidColorBrush(
+                editScene != null && !inherited ? Color.FromRgb(0x4C, 0x3D, 0x8F)
+                : isThree ? Color.FromRgb(0x40, 0x33, 0x1D) : Color.FromRgb(0x23, 0x26, 0x38));
+            var bdHover = new SolidColorBrush(
+                editScene != null && !inherited ? Color.FromRgb(0x6D, 0x5A, 0xC7)
+                : isThree ? Color.FromRgb(0x69, 0x4B, 0x1A) : Color.FromRgb(0x36, 0x3B, 0x57));
 
             var border = new Border
             {
@@ -2094,12 +2562,13 @@ namespace EdgePad
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
             var left = new DockPanel
             {
                 LastChildFill = true,
                 VerticalAlignment = VerticalAlignment.Center,
-                Opacity = spec.Enabled ? 1.0 : 0.42
+                Opacity = spec.Enabled ? (editScene != null && inherited ? 0.72 : 1.0) : 0.42
             };
 
             // 区域微标胶囊（统一对齐视觉）
@@ -2126,21 +2595,51 @@ namespace EdgePad
             tb.Inlines.Add(new Run(def.DirName) { Foreground = textBrush, FontWeight = FontWeights.Medium });
             tb.Inlines.Add(new Run("  →  ") { Foreground = dimBrush });
             tb.Inlines.Add(new Run(spec.Display) { Foreground = isNone ? dimBrush : accentBrush, FontWeight = isNone ? FontWeights.Normal : FontWeights.Medium });
+            if (editScene != null)
+            {
+                tb.Inlines.Add(new Run(inherited ? "  · 继承" : "  · 已覆盖")
+                {
+                    Foreground = inherited ? dimBrush : new SolidColorBrush(Color.FromRgb(0xC4, 0xB5, 0xFD)),
+                    FontSize = 10.5
+                });
+            }
             left.Children.Add(tb);
 
             Grid.SetColumn(left, 0);
             grid.Children.Add(left);
 
             string key = def.Key;
+            if (editScene != null && !inherited)
+            {
+                var btnResetOv = new Button
+                {
+                    Content = "↺",
+                    Style = (Style)FindResource("GhostButton"),
+                    Padding = new Thickness(6, 3, 6, 3),
+                    FontSize = 11,
+                    Margin = new Thickness(4, 0, 2, 0),
+                    ToolTip = "恢复继承通用方案"
+                };
+                btnResetOv.Click += (s, e) =>
+                {
+                    _engine.S.ClearOverrideForScene(editScene, key);
+                    _engine.S.Save();
+                    BuildBindings();
+                    GestureHud.Refresh(_engine.S);
+                };
+                Grid.SetColumn(btnResetOv, 1);
+                grid.Children.Add(btnResetOv);
+            }
+
             var sw = new CheckBox
             {
                 Style = (Style)FindResource("Switch"),
                 IsChecked = spec.Enabled,
-                Margin = new Thickness(8, 0, 8, 0)
+                Margin = new Thickness(6, 0, 8, 0)
             };
             sw.Checked += (s, e) => SetBindingEnabled(key, left, sw, true);
             sw.Unchecked += (s, e) => SetBindingEnabled(key, left, sw, false);
-            Grid.SetColumn(sw, 1);
+            Grid.SetColumn(sw, 2);
             grid.Children.Add(sw);
 
             var btn = new Button
@@ -2151,7 +2650,7 @@ namespace EdgePad
                 FontSize = 11.5
             };
             btn.Click += (s, e) => EditBinding(key);
-            Grid.SetColumn(btn, 2);
+            Grid.SetColumn(btn, 3);
             grid.Children.Add(btn);
 
             border.Child = grid;
@@ -2161,7 +2660,9 @@ namespace EdgePad
         private void SetBindingEnabled(string key, UIElement contentRow, CheckBox sw, bool on)
         {
             if (_applying) return;
-            var spec = _engine.S.Get(key);
+            var editScene = GetEditingScene();
+            bool inherited;
+            var spec = _engine.S.GetForScene(editScene, key, out inherited);
 
             // 启用已配置动作的三指手势时，同样提醒用户确认系统三指手势已关闭
             if (on && BindingDefs.IsThreeFinger(key) && spec.Kind != "none")
@@ -2177,28 +2678,32 @@ namespace EdgePad
                 }
             }
 
-            _engine.S.SetEnabled(key, on);
+            _engine.S.SetEnabledForScene(editScene, key, on);
             contentRow.Opacity = on ? 1.0 : 0.42;
             _engine.S.Save();
+            if (editScene != null && inherited) BuildBindings();
             GestureHud.Refresh(_engine.S);      // HUD 显示的是动作名/启停状态，绑定变了要同步
-            LogTrace("绑定 " + key + (on ? " 启用" : " 停用"));
+            LogTrace("绑定 " + key + (editScene != null ? (" [" + editScene.Name + "]") : "") + (on ? " 启用" : " 停用"));
         }
 
         private void EditBinding(string key)
         {
-            var current = _engine.S.Get(key);
+            var editScene = GetEditingScene();
+            bool inherited;
+            var current = _engine.S.GetForScene(editScene, key, out inherited);
             bool wasEnabled = current.Enabled;
             var dlg = new ActionDialog(current, key) { Owner = this };
             if (dlg.ShowDialog() == true)
             {
                 dlg.Result.Enabled = wasEnabled;    // 改动作不改变开关状态
-                _engine.S.Set(key, dlg.Result);
+                _engine.S.SetForScene(editScene, key, dlg.Result);
                 _engine.S.Save();
                 BuildBindings();
                 GestureHud.Refresh(_engine.S);
                 var def = BindingDefs.Find(key);
                 string label = def != null ? (def.EdgeName + " " + def.DirName) : key;
-                OnNotify("已更新 " + label + " → " + dlg.Result.Display);
+                string scope = editScene != null ? ("[" + editScene.Name + "] ") : "";
+                OnNotify("已更新 " + scope + label + " → " + dlg.Result.Display);
             }
         }
 

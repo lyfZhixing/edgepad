@@ -24,6 +24,8 @@ namespace EdgePad
 
         public Dictionary<string, ActionSpec> Bindings { get; set; } = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
         public RadialSettings Radial { get; set; }
+        public List<SceneProfile> SceneProfiles { get; set; } = new List<SceneProfile>();
+        public string ActiveSceneMode { get; set; } = "auto";
 
         /// <summary>用户自录的三指/双指轨迹模板，跟着方案一起导出、导入、云同步。</summary>
         public List<StrokeTemplate> StrokeTemplates { get; set; } = new List<StrokeTemplate>();
@@ -108,8 +110,24 @@ namespace EdgePad
             p.TypingQuietMs = s.TypingQuietMs;
             p.DragGain = s.DragGain;
             p.Radial = s.Radial != null ? s.Radial.Clone() : RadialSettings.CreateDefault();
+            p.SceneProfiles = CopySceneProfiles(s.SceneProfiles);
+            p.ActiveSceneMode = string.IsNullOrWhiteSpace(s.ActiveSceneMode) ? "auto" : s.ActiveSceneMode;
             p.StrokeTemplates = CopyTemplates(s.StrokeTemplates);
             return p;
+        }
+
+        private static List<SceneProfile> CopySceneProfiles(List<SceneProfile> src)
+        {
+            var dst = new List<SceneProfile>();
+            if (src == null) return dst;
+            for (int i = 0; i < src.Count && dst.Count < 24; i++)
+            {
+                if (src[i] == null) continue;
+                var c = src[i].Clone();
+                c.Normalize();
+                dst.Add(c);
+            }
+            return dst;
         }
 
         private static List<PalmZoneRect> CopyPalmZones(List<PalmZoneRect> src)
@@ -183,6 +201,9 @@ namespace EdgePad
                 s.Radial = Radial.Clone();
                 s.Radial.EnsureValid();
             }
+            s.SceneProfiles = SanitizeSceneProfiles(SceneProfiles);
+            s.ActiveSceneMode = string.IsNullOrWhiteSpace(ActiveSceneMode) ? "auto" : ActiveSceneMode;
+            s.EffectiveScene = null;
             s.StrokeTemplates = SanitizeTemplates(StrokeTemplates);
             s.Enabled = Enabled;
             s.FreezeCursor = FreezeCursor;
@@ -230,6 +251,31 @@ namespace EdgePad
             s.DragGain = Clamp(DragGain, 0.2, 3.0);
         }
 
+        private static List<SceneProfile> SanitizeSceneProfiles(List<SceneProfile> src)
+        {
+            var dst = new List<SceneProfile>();
+            if (src == null) return dst;
+            for (int i = 0; i < src.Count && dst.Count < 24; i++)
+            {
+                if (src[i] == null) continue;
+                var c = src[i].Clone();
+                c.Normalize();
+                var cleanBindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
+                foreach (var kv in c.Bindings)
+                {
+                    if (string.IsNullOrEmpty(kv.Key) || kv.Value == null) continue;
+                    bool known = BindingDefs.Find(kv.Key) != null
+                        || kv.Key.StartsWith("stroke.", StringComparison.Ordinal)
+                        || kv.Key.StartsWith("stroke3.", StringComparison.Ordinal);
+                    if (!known) continue;
+                    cleanBindings[kv.Key] = Sanitize(kv.Value);
+                }
+                c.Bindings = cleanBindings;
+                dst.Add(c);
+            }
+            return dst;
+        }
+
         public GestureProfile Clone()
         {
             var p = (GestureProfile)MemberwiseClone();
@@ -241,6 +287,7 @@ namespace EdgePad
             }
             p.StrokeTemplates = CopyTemplates(StrokeTemplates);
             p.ExtraPalmZones = CopyPalmZones(ExtraPalmZones);
+            p.SceneProfiles = CopySceneProfiles(SceneProfiles);
             return p;
         }
 
@@ -284,6 +331,16 @@ namespace EdgePad
 
                 merged.Bindings[key] = chosen != null ? chosen.Clone() : Actions.None();
             }
+
+            // 触控板情景方案按 Id 合并：同 Id 本地优先，云端独有的补进来
+            var seenScenes = new HashSet<string>(StringComparer.Ordinal);
+            merged.SceneProfiles = new List<SceneProfile>();
+            if (local.SceneProfiles != null)
+                foreach (var sp in local.SceneProfiles)
+                    if (sp != null && seenScenes.Add(sp.Id ?? "")) merged.SceneProfiles.Add(sp.Clone());
+            if (remote.SceneProfiles != null)
+                foreach (var sp in remote.SceneProfiles)
+                    if (sp != null && seenScenes.Add(sp.Id ?? "")) { merged.SceneProfiles.Add(sp.Clone()); adopted++; }
 
             // 自录手势模板按 Id 合并：同 Id 本地优先（与绑定策略一致），云端独有的补进来
             var seenTemplates = new HashSet<string>(StringComparer.Ordinal);
