@@ -2716,6 +2716,58 @@ namespace EdgePad
                 return target.Captures == 0 && fired.Count == 1 && fired[0] == "PAD.pinchin3";
             }, "三指慢速捏合期间误触发了拖动抓取或抬手丢指连发两次捏合");
 
+            CheckBool(sb, "方案锁定解除（含自动视频模式）与视频模式页独立全屏联动规则", () =>
+            {
+                bool origVideo = VideoMode.On;
+                SceneManager.ResetRuntime();
+                VideoMode.Set(false);
+                try
+                {
+                    var s = Settings.CreateDefault();
+                    var sc = new SceneProfile
+                    {
+                        Id = "sc_lock_vid",
+                        Name = "锁屏测试方案",
+                        Enabled = true,
+                        TriggerMode = SceneTriggerModes.Fullscreen,
+                        AutoVideoMode = true
+                    };
+                    s.SceneProfiles.Add(sc);
+
+                    // 1. 在 EdgePad 自身窗口内锁定该方案（带自动视频模式）→ 生效且开启视频模式
+                    var selfState = new ForegroundWindowState { Hwnd = new IntPtr(999), ProcessName = "edgepad", IsSelf = true };
+                    s.ActiveSceneMode = sc.Id;
+                    SceneManager.Evaluate(s, selfState, dryRun: true, force: true);
+                    bool lockedOn = ReferenceEquals(s.EffectiveScene, sc) && VideoMode.On;
+
+                    // 2. 仍在 EdgePad 自身窗口内取消锁定（切回 auto + force=true）→ 必须立即解除方案并退出视频模式
+                    s.ActiveSceneMode = "auto";
+                    SceneManager.Evaluate(s, selfState, dryRun: true, force: true);
+                    bool unlockedOff = s.EffectiveScene == null && !VideoMode.On;
+
+                    // 3. 视频模式页独立自动联动规则（无需创建情景方案）
+                    s.SceneProfiles.Clear();
+                    s.VideoAutoEnable = true;
+                    s.VideoAutoTrigger = SceneTriggerModes.Fullscreen;
+                    s.VideoAutoProcesses = new List<string> { "potplayermini64", "msedge" };
+
+                    var fsMatch = new ForegroundWindowState { Hwnd = new IntPtr(301), ProcessName = "potplayermini64", IsFullscreen = true };
+                    SceneManager.Evaluate(s, fsMatch, dryRun: true);
+                    bool autoOn = VideoMode.On && SceneManager.VideoAutoActivated;
+
+                    var fsOther = new ForegroundWindowState { Hwnd = new IntPtr(302), ProcessName = "notepad", IsFullscreen = true };
+                    SceneManager.Evaluate(s, fsOther, dryRun: true);
+                    bool autoOffOther = !VideoMode.On;
+
+                    return lockedOn && unlockedOff && autoOn && autoOffOther;
+                }
+                finally
+                {
+                    SceneManager.ResetRuntime();
+                    VideoMode.Set(origVideo);
+                }
+            }, "锁定带视频模式的方案无法在 EdgePad 窗口内解除，或视频模式独立自动联动异常");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());

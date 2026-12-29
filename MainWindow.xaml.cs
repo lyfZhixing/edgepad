@@ -538,12 +538,12 @@ namespace EdgePad
                 }
             }
 
-            // 每 250ms 检测一次前台窗口（程序/最大化/全屏），驱动多情景方案自动切换与视频模式联动
+            // 每 250ms 检测一次前台窗口（程序/最大化/全屏），驱动多情景方案自动切换与视频模式自动联动
             if (nowMs - _lastScenePollMs >= 250)
             {
                 _lastScenePollMs = nowMs;
                 bool hasScenes = _engine.S.SceneProfiles != null && _engine.S.SceneProfiles.Count > 0;
-                if (_engine.S.Enabled && (hasScenes || _engine.S.EffectiveScene != null))
+                if (_engine.S.Enabled && (hasScenes || _engine.S.EffectiveScene != null || _engine.S.VideoAutoEnable || SceneManager.VideoAutoActivated))
                 {
                     _lastFgState = ForegroundApp.GetForegroundWindowState();
                     SceneManager.Evaluate(_engine.S, _lastFgState);
@@ -868,8 +868,10 @@ namespace EdgePad
         private void ToggleVideoModeManual()
         {
             bool next = !VideoMode.On;
-            string activeId = _engine.S.EffectiveScene != null ? _engine.S.EffectiveScene.Id : "";
-            SceneManager.OnManualVideoModeChanged(next, _lastFgState.Hwnd, activeId);
+            string autoKey = (_engine.S.EffectiveScene != null && _engine.S.EffectiveScene.AutoVideoMode)
+                ? ("scene:" + _engine.S.EffectiveScene.Id)
+                : (_engine.S.VideoAutoEnable ? "video:auto" : "");
+            SceneManager.OnManualVideoModeChanged(next, _lastFgState.Hwnd, autoKey);
             VideoMode.Set(next);
         }
 
@@ -883,9 +885,10 @@ namespace EdgePad
             _engine.S.ActiveSceneMode = string.IsNullOrWhiteSpace(mode) ? "auto" : mode.Trim();
             _engine.S.Save();
             _lastFgState = ForegroundApp.GetForegroundWindowState();
-            SceneManager.Evaluate(_engine.S, _lastFgState);
+            SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
             UpdateTrayState();
             SyncSceneEditBar();
+            if (_tab == "sync") RebuildSyncScenesUi();
             if (_tab == "edge" || _tab == "tap" || _tab == "pad") BuildBindings();
             GestureHud.Refresh(_engine.S);
 
@@ -1990,16 +1993,14 @@ namespace EdgePad
 
             if (_tab == "sync")
             {
+                RebuildSyncScenesUi();
                 BuildSyncInspector(textBrush, subBrush, dimBrush, accentBrush);
                 return;
             }
 
-            // 若正在编辑自定义情景方案，在检查器顶部展示方案规则卡片
+            // 在边缘/角落/全板手势列表顶部展示清晰的作用域横幅（明确区分通用方案与自定义方案）
             var editingScene = GetEditingScene();
-            if (editingScene != null)
-            {
-                BindingsPanel.Children.Add(BuildSceneRuleCard(editingScene, textBrush, subBrush, dimBrush, accentBrush));
-            }
+            BindingsPanel.Children.Add(BuildSceneScopeBanner(editingScene, textBrush, subBrush, dimBrush, accentBrush));
 
             if (_tab == "pad")
             {
@@ -2226,6 +2227,12 @@ namespace EdgePad
 
         private void OnNewSceneClick(object sender, RoutedEventArgs e)
         {
+            // 「管理方案」按钮：跳转到「方案与云同步」集中管理所有触控板情景方案
+            SetTab("sync");
+        }
+
+        private void CreateNewSceneProfile()
+        {
             if (_engine.S.SceneProfiles == null) _engine.S.SceneProfiles = new List<SceneProfile>();
             if (_engine.S.SceneProfiles.Count >= 24)
             {
@@ -2245,8 +2252,217 @@ namespace EdgePad
             _engine.S.Save();
             SyncSceneEditBar();
             UpdateTrayState();
-            BuildBindings();
+            RebuildSyncScenesUi();
             OnNotify("已新建触控板方案「" + sp.Name + "」");
+        }
+
+        private UIElement BuildSceneScopeBanner(SceneProfile sp, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            string mode = string.IsNullOrWhiteSpace(_engine.S.ActiveSceneMode) ? "auto" : _engine.S.ActiveSceneMode;
+            bool isGlobal = sp == null;
+            bool lockedThis = isGlobal
+                ? string.Equals(mode, "global", StringComparison.OrdinalIgnoreCase)
+                : string.Equals(mode, sp.Id, StringComparison.Ordinal);
+
+            var card = new Border
+            {
+                Background = isGlobal
+                    ? new SolidColorBrush(Color.FromRgb(0x13, 0x15, 0x20))
+                    : new SolidColorBrush(Color.FromRgb(0x21, 0x1B, 0x3A)),
+                BorderBrush = isGlobal
+                    ? new SolidColorBrush(Color.FromRgb(0x26, 0x2A, 0x3D))
+                    : new SolidColorBrush(Color.FromRgb(0x6D, 0x5A, 0xC7)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(10, 7, 10, 7),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            var dock = new DockPanel();
+            var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var btnLock = new Button
+            {
+                Content = lockedThis ? "取消锁定" : (isGlobal ? "锁定通用" : "立即锁定"),
+                Style = (Style)FindResource("GhostButton"),
+                Height = 24,
+                Padding = new Thickness(8, 0, 8, 0),
+                FontSize = 10.5,
+                Foreground = lockedThis ? new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24)) : accentBrush
+            };
+            btnLock.Click += (s, e) => SetActiveSceneMode(lockedThis ? "auto" : (isGlobal ? "global" : sp.Id));
+            rightBtns.Children.Add(btnLock);
+
+            if (!isGlobal)
+            {
+                var btnCfg = new Button
+                {
+                    Content = "规则设置",
+                    Style = (Style)FindResource("GhostButton"),
+                    Height = 24,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    FontSize = 10.5,
+                    Margin = new Thickness(5, 0, 0, 0)
+                };
+                btnCfg.Click += (s, e) => SetTab("sync");
+                rightBtns.Children.Add(btnCfg);
+            }
+
+            DockPanel.SetDock(rightBtns, Dock.Right);
+            dock.Children.Add(rightBtns);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+            if (isGlobal)
+            {
+                info.Children.Add(new TextBlock
+                {
+                    Text = lockedThis ? "当前编辑：通用方案（已锁定生效）" : "当前编辑：通用方案（默认兜底）",
+                    Foreground = textBrush,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold
+                });
+                info.Children.Add(new TextBlock
+                {
+                    Text = "自定义方案未覆盖的手势都会继承这里；管理多方案请点上方「管理方案」。",
+                    Foreground = dimBrush,
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 1, 0, 0)
+                });
+            }
+            else
+            {
+                string tag = SceneTriggerModes.ShortTag(sp.TriggerMode);
+                info.Children.Add(new TextBlock
+                {
+                    Text = "正在编辑专属方案：「" + sp.Name + "」（" + tag + "）" + (lockedThis ? " · 已锁定" : ""),
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xE9, 0xD5, 0xFF)),
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                info.Children.Add(new TextBlock
+                {
+                    Text = "下方改动的动作仅作用于本方案，不会改通用方案；带「继承」的项自动沿用通用方案。",
+                    Foreground = new SolidColorBrush(Color.FromRgb(0xB8, 0xB2, 0xD6)),
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 1, 0, 0)
+                });
+            }
+            dock.Children.Add(info);
+            card.Child = dock;
+            return card;
+        }
+
+        private void RebuildSyncScenesUi()
+        {
+            if (SyncScenesPanel == null) return;
+            SyncScenesPanel.Children.Clear();
+
+            var textBrush = (Brush)FindResource("Text");
+            var subBrush = (Brush)FindResource("SubText");
+            var dimBrush = (Brush)FindResource("Dim");
+            var accentBrush = (Brush)FindResource("AccentLight");
+
+            if (_engine.S.SceneProfiles == null) _engine.S.SceneProfiles = new List<SceneProfile>();
+            string mode = string.IsNullOrWhiteSpace(_engine.S.ActiveSceneMode) ? "auto" : _engine.S.ActiveSceneMode;
+            bool isAuto = string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase);
+            bool isGlobalLocked = string.Equals(mode, "global", StringComparison.OrdinalIgnoreCase);
+
+            var wrapCard = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x14, 0x16, 0x22)),
+                BorderBrush = (Brush)FindResource("Line"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(14),
+                Padding = new Thickness(16, 14, 16, 14)
+            };
+            var stack = new StackPanel();
+
+            var head = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+            var headBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+            var btnGlobalLock = new Button
+            {
+                Content = isGlobalLocked ? "取消锁定通用（切回自动）" : "锁定通用方案",
+                Style = (Style)FindResource("GhostButton"),
+                Height = 28,
+                Padding = new Thickness(10, 0, 10, 0),
+                FontSize = 11.5,
+                Foreground = isGlobalLocked ? new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24)) : subBrush,
+                Margin = new Thickness(0, 0, 8, 0)
+            };
+            btnGlobalLock.Click += (s, e) => SetActiveSceneMode(isGlobalLocked ? "auto" : "global");
+            headBtns.Children.Add(btnGlobalLock);
+
+            var btnAdd = new Button
+            {
+                Content = "+ 新建方案",
+                Style = (Style)FindResource("PrimaryButton"),
+                Height = 28,
+                Padding = new Thickness(12, 0, 12, 0),
+                FontSize = 11.5
+            };
+            btnAdd.Click += (s, e) => CreateNewSceneProfile();
+            headBtns.Children.Add(btnAdd);
+
+            DockPanel.SetDock(headBtns, Dock.Right);
+            head.Children.Add(headBtns);
+
+            var headInfo = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+            string statusText = isAuto
+                ? ("当前模式：自动匹配" + (_engine.S.EffectiveScene != null ? ("（当前生效：" + _engine.S.EffectiveScene.Name + "）") : "（当前生效：通用方案）"))
+                : isGlobalLocked
+                    ? "当前模式：已锁定「通用方案」"
+                    : ("当前模式：已锁定「" + (_engine.S.EffectiveScene != null ? _engine.S.EffectiveScene.Name : "自定义方案") + "」");
+            headInfo.Children.Add(new TextBlock
+            {
+                Text = "多套触控板情景方案",
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = textBrush
+            });
+            headInfo.Children.Add(new TextBlock
+            {
+                Text = statusText + " · 全屏自动视频模式已独立移至「视频模式」页。",
+                FontSize = 11,
+                Foreground = subBrush,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            head.Children.Add(headInfo);
+            stack.Children.Add(head);
+
+            if (_engine.S.SceneProfiles.Count == 0)
+            {
+                stack.Children.Add(new Border
+                {
+                    Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x23, 0x27, 0x3A)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    Child = new TextBlock
+                    {
+                        Text = "尚未创建自定义方案。点击右上角「+ 新建方案」可为不同工作场景或特定程序（如最大化办公、剪辑、浏览器）配置独立手势。",
+                        Foreground = dimBrush,
+                        FontSize = 11.5,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+            }
+            else
+            {
+                for (int i = 0; i < _engine.S.SceneProfiles.Count; i++)
+                {
+                    var sp = _engine.S.SceneProfiles[i];
+                    if (sp == null) continue;
+                    stack.Children.Add(BuildSceneRuleCard(sp, textBrush, subBrush, dimBrush, accentBrush));
+                }
+            }
+
+            wrapCard.Child = stack;
+            SyncScenesPanel.Children.Add(wrapCard);
         }
 
         private UIElement BuildSceneRuleCard(SceneProfile sp, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
@@ -2283,7 +2499,9 @@ namespace EdgePad
                 Foreground = textBrush,
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(7, 3, 7, 3),
+                Height = 28,
+                Padding = new Thickness(8, 0, 8, 0),
+                VerticalContentAlignment = VerticalAlignment.Center,
                 FontSize = 12,
                 FontWeight = FontWeights.SemiBold,
                 Margin = new Thickness(0, 0, 8, 0),
@@ -2324,7 +2542,7 @@ namespace EdgePad
                 SceneTriggerModes.Any,
                 SceneTriggerModes.Manual
             };
-            var cmbTrig = new ComboBox { FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center };
+            var cmbTrig = new ComboBox { Height = 28, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, VerticalContentAlignment = VerticalAlignment.Center };
             int curTrigIdx = 0;
             string curMode = SceneTriggerModes.Normalize(sp.TriggerMode);
             for (int i = 0; i < modes.Length; i++)
@@ -2353,8 +2571,9 @@ namespace EdgePad
             {
                 Content = "+ 拾取程序",
                 Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(7, 3, 7, 3),
-                FontSize = 10.5,
+                Height = 28,
+                Padding = new Thickness(9, 0, 9, 0),
+                FontSize = 11,
                 Margin = new Thickness(6, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -2368,10 +2587,12 @@ namespace EdgePad
                 Foreground = textBrush,
                 BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
                 BorderThickness = new Thickness(1),
-                Padding = new Thickness(7, 3, 7, 3),
+                Height = 28,
+                Padding = new Thickness(8, 0, 8, 0),
+                VerticalContentAlignment = VerticalAlignment.Center,
                 FontSize = 11.5,
                 VerticalAlignment = VerticalAlignment.Center,
-                ToolTip = "填进程名（如 potplayer64, chrome, msedge, code），逗号分隔；留空表示匹配任意程序"
+                ToolTip = "填进程名（如 code, chrome, msedge, excel），逗号分隔；留空表示匹配任意程序"
             };
             Action saveProcs = () =>
             {
@@ -2458,17 +2679,35 @@ namespace EdgePad
             vidRow.Children.Add(lblAutoVid);
             root.Children.Add(vidRow);
 
-            // 底部操作按钮：锁定/自动、复制、删除
-            var btnRow = new WrapPanel();
+            // 底部操作按钮：编辑手势、锁定/自动、复制、删除
+            var btnRow = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
+            int ovCount = sp.Bindings != null ? sp.Bindings.Count : 0;
+            var btnEditGestures = new Button
+            {
+                Content = ovCount > 0 ? ("编辑手势（已覆盖 " + ovCount + " 项）→") : "去编辑手势 →",
+                Style = (Style)FindResource("PrimaryButton"),
+                Height = 26,
+                Padding = new Thickness(10, 0, 10, 0),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 6, 4)
+            };
+            btnEditGestures.Click += (s, e) =>
+            {
+                _editSceneId = sp.Id;
+                SetTab("edge");
+            };
+            btnRow.Children.Add(btnEditGestures);
+
             bool isLockedHere = string.Equals(_engine.S.ActiveSceneMode, sp.Id, StringComparison.Ordinal);
             var btnUse = new Button
             {
                 Content = isLockedHere ? "取消锁定（切回自动）" : "立即锁定此方案",
                 Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(8, 3, 8, 3),
-                FontSize = 10.8,
+                Height = 26,
+                Padding = new Thickness(9, 0, 9, 0),
+                FontSize = 11,
                 Foreground = isLockedHere ? new SolidColorBrush(Color.FromRgb(0xFB, 0xBF, 0x24)) : accentBrush,
-                Margin = new Thickness(0, 0, 6, 0)
+                Margin = new Thickness(0, 0, 6, 4)
             };
             btnUse.Click += (s, e) => SetActiveSceneMode(isLockedHere ? "auto" : sp.Id);
             btnRow.Children.Add(btnUse);
@@ -2477,9 +2716,10 @@ namespace EdgePad
             {
                 Content = "复制",
                 Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(8, 3, 8, 3),
-                FontSize = 10.8,
-                Margin = new Thickness(0, 0, 6, 0)
+                Height = 26,
+                Padding = new Thickness(9, 0, 9, 0),
+                FontSize = 11,
+                Margin = new Thickness(0, 0, 6, 4)
             };
             btnDup.Click += (s, e) =>
             {
@@ -2493,7 +2733,7 @@ namespace EdgePad
                 _engine.S.Save();
                 SyncSceneEditBar();
                 UpdateTrayState();
-                BuildBindings();
+                RebuildSyncScenesUi();
                 OnNotify("已复制方案「" + copy.Name + "」");
             };
             btnRow.Children.Add(btnDup);
@@ -2502,9 +2742,11 @@ namespace EdgePad
             {
                 Content = "删除方案",
                 Style = (Style)FindResource("GhostButton"),
-                Padding = new Thickness(8, 3, 8, 3),
-                FontSize = 10.8,
-                Foreground = new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71))
+                Height = 26,
+                Padding = new Thickness(9, 0, 9, 0),
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71)),
+                Margin = new Thickness(0, 0, 0, 4)
             };
             btnDel.Click += (s, e) =>
             {
@@ -2514,12 +2756,13 @@ namespace EdgePad
                 _engine.S.SceneProfiles.Remove(sp);
                 if (string.Equals(_engine.S.ActiveSceneMode, sp.Id, StringComparison.Ordinal))
                     _engine.S.ActiveSceneMode = "auto";
-                _editSceneId = null;
+                if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal))
+                    _editSceneId = null;
                 _engine.S.Save();
-                SceneManager.Evaluate(_engine.S, ForegroundApp.GetForegroundWindowState());
+                SceneManager.Evaluate(_engine.S, ForegroundApp.GetForegroundWindowState(), force: true);
                 SyncSceneEditBar();
                 UpdateTrayState();
-                BuildBindings();
+                RebuildSyncScenesUi();
                 OnNotify("已删除方案「" + sp.Name + "」");
             };
             btnRow.Children.Add(btnDel);
@@ -2752,6 +2995,179 @@ namespace EdgePad
             toggleDock.Children.Add(toggleInfo);
             toggleCard.Child = toggleDock;
             BindingsPanel.Children.Add(toggleCard);
+
+            // 1.5 自动进入视频模式卡片（按程序 + 全屏/最大化自动联动）
+            var autoVidCard = new Border
+            {
+                Background = cardBg,
+                BorderBrush = _engine.S.VideoAutoEnable ? new SolidColorBrush(Color.FromRgb(0x38, 0xBD, 0xF8)) : cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 10, 12, 10),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var autoVidStack = new StackPanel();
+            var avHead = new DockPanel { Margin = new Thickness(0, 0, 0, _engine.S.VideoAutoEnable ? 8 : 0) };
+            var swAutoVid = new CheckBox
+            {
+                Style = (Style)FindResource("Switch"),
+                IsChecked = _engine.S.VideoAutoEnable,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            swAutoVid.Checked += (s, e) =>
+            {
+                _engine.S.VideoAutoEnable = true;
+                _engine.S.Save();
+                BuildBindings();
+            };
+            swAutoVid.Unchecked += (s, e) =>
+            {
+                _engine.S.VideoAutoEnable = false;
+                _engine.S.Save();
+                SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
+                BuildBindings();
+            };
+            DockPanel.SetDock(swAutoVid, Dock.Right);
+            avHead.Children.Add(swAutoVid);
+            var avTitle = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            avTitle.Children.Add(new TextBlock
+            {
+                Text = "全屏 / 最大化自动开启视频模式",
+                Foreground = textBrush,
+                FontSize = 12.2,
+                FontWeight = FontWeights.SemiBold
+            });
+            avTitle.Children.Add(new TextBlock
+            {
+                Text = "命中指定程序全屏或最大化时自动进入，退出全屏或切走窗口自动恢复",
+                Foreground = dimBrush,
+                FontSize = 10.8,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+            avHead.Children.Add(avTitle);
+            autoVidStack.Children.Add(avHead);
+
+            if (_engine.S.VideoAutoEnable)
+            {
+                var trigRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+                var lblAvTrig = new TextBlock
+                {
+                    Text = "触发条件",
+                    Foreground = subBrush,
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                DockPanel.SetDock(lblAvTrig, Dock.Left);
+                trigRow.Children.Add(lblAvTrig);
+
+                var cmbAvTrig = new ComboBox
+                {
+                    Height = 28,
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    VerticalContentAlignment = VerticalAlignment.Center
+                };
+                cmbAvTrig.Items.Add("仅窗口全屏时（推荐）");
+                cmbAvTrig.Items.Add("最大化或全屏时");
+                cmbAvTrig.SelectedIndex = string.Equals(_engine.S.VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                cmbAvTrig.SelectionChanged += (s, e) =>
+                {
+                    _engine.S.VideoAutoTrigger = cmbAvTrig.SelectedIndex == 1
+                        ? SceneTriggerModes.MaximizedOrFullscreen
+                        : SceneTriggerModes.Fullscreen;
+                    _engine.S.Save();
+                };
+                trigRow.Children.Add(cmbAvTrig);
+                autoVidStack.Children.Add(trigRow);
+
+                var avProcRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                var btnAvPick = new Button
+                {
+                    Content = "+ 拾取程序",
+                    Style = (Style)FindResource("GhostButton"),
+                    Height = 28,
+                    Padding = new Thickness(9, 0, 9, 0),
+                    FontSize = 11,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                DockPanel.SetDock(btnAvPick, Dock.Right);
+                avProcRow.Children.Add(btnAvPick);
+
+                if (_engine.S.VideoAutoProcesses == null) _engine.S.VideoAutoProcesses = new List<string>();
+                var tbAvProc = new TextBox
+                {
+                    Text = _engine.S.VideoAutoProcesses.Count > 0 ? string.Join(", ", _engine.S.VideoAutoProcesses) : "",
+                    Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
+                    Foreground = textBrush,
+                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
+                    BorderThickness = new Thickness(1),
+                    Height = 28,
+                    Padding = new Thickness(8, 0, 8, 0),
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                    FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "填进程名（如 potplayermini64, chrome, msedge, vlc），逗号分隔；留空表示任意全屏窗口"
+                };
+                tbAvProc.LostFocus += (s, e) =>
+                {
+                    var list = new List<string>();
+                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var part in (tbAvProc.Text ?? "").Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        string np = ForegroundApp.NormalizeProc(part);
+                        if (!string.IsNullOrEmpty(np) && seen.Add(np)) list.Add(np);
+                    }
+                    _engine.S.VideoAutoProcesses = list;
+                    tbAvProc.Text = list.Count > 0 ? string.Join(", ", list) : "";
+                    _engine.S.Save();
+                };
+                avProcRow.Children.Add(tbAvProc);
+
+                btnAvPick.Click += (s, e) =>
+                {
+                    var running = ForegroundApp.ListRunningAppProcesses();
+                    var ctx = new ContextMenu();
+                    if (running.Count == 0)
+                    {
+                        ctx.Items.Add(new MenuItem { Header = "未检测到其他运行中窗口", IsEnabled = false });
+                    }
+                    else
+                    {
+                        foreach (var p in running)
+                        {
+                            string procName = p;
+                            var mi = new MenuItem { Header = procName };
+                            mi.Click += (ms, me) =>
+                            {
+                                if (_engine.S.VideoAutoProcesses == null) _engine.S.VideoAutoProcesses = new List<string>();
+                                if (!_engine.S.VideoAutoProcesses.Exists(x => string.Equals(x, procName, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    _engine.S.VideoAutoProcesses.Add(procName);
+                                    tbAvProc.Text = string.Join(", ", _engine.S.VideoAutoProcesses);
+                                    _engine.S.Save();
+                                }
+                            };
+                            ctx.Items.Add(mi);
+                        }
+                    }
+                    ctx.PlacementTarget = btnAvPick;
+                    ctx.IsOpen = true;
+                };
+                autoVidStack.Children.Add(avProcRow);
+
+                autoVidStack.Children.Add(new TextBlock
+                {
+                    Text = "留空 = 任意程序全屏生效；推荐填浏览器或播放器进程（如 msedge, chrome, potplayermini64）",
+                    Foreground = dimBrush,
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap
+                });
+            }
+            autoVidCard.Child = autoVidStack;
+            BindingsPanel.Children.Add(autoVidCard);
 
             // 2. 参数设置卡片（边缘宽度、播放器策略、夜间亮度、沉浸锁、状态角标）
             var cfgCard = new Border

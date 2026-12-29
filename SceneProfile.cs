@@ -242,20 +242,47 @@ namespace EdgePad
             return null;
         }
 
+        /// <summary>判定前台窗口是否命中「视频模式页」独立的自动开启规则。</summary>
+        public static bool MatchAutoVideoRule(Settings s, ForegroundWindowState state)
+        {
+            if (s == null || !s.VideoAutoEnable || state.IsSelf) return false;
+            bool stateOk = string.Equals(s.VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
+                ? (state.IsMaximized || state.IsFullscreen)
+                : state.IsFullscreen;
+            if (!stateOk) return false;
+
+            if (s.VideoAutoProcesses == null || s.VideoAutoProcesses.Count == 0) return true;
+            string proc = ForegroundApp.NormalizeProc(state.ProcessName);
+            if (string.IsNullOrEmpty(proc)) return false;
+            for (int i = 0; i < s.VideoAutoProcesses.Count; i++)
+            {
+                if (string.Equals(ForegroundApp.NormalizeProc(s.VideoAutoProcesses[i]), proc, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
+            return false;
+        }
+
         /// <summary>
         /// 按最新前台窗口状态刷新当前生效方案与自动视频模式。
+        /// force=true 用于用户主动切换/取消锁定，即使当前窗口是 EdgePad 自身也立即生效。
         /// 返回 true 表示生效方案发生了切换。
         /// </summary>
-        public static bool Evaluate(Settings s, ForegroundWindowState state, bool dryRun = false)
+        public static bool Evaluate(Settings s, ForegroundWindowState state, bool dryRun = false, bool force = false)
         {
             if (s == null) return false;
             string mode = string.IsNullOrWhiteSpace(s.ActiveSceneMode) ? "auto" : s.ActiveSceneMode.Trim();
+            bool isAuto = string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase);
 
-            // 自动模式下切回 EdgePad 自身窗口（如去改设置）时保持上一次生效的方案，不闪烁
-            if (string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase) && state.IsSelf)
+            // 自动模式下切回 EdgePad 自身窗口（如去改设置）时保持上一次生效的方案，不闪烁；
+            // 但 force=true（用户主动点取消锁定/切回自动）必须立即解除锁定并重算。
+            if (!force && isAuto && state.IsSelf)
                 return false;
 
-            var matched = Match(s, state.ProcessName, state.IsMaximized, state.IsFullscreen);
+            var evalState = (force && isAuto && state.IsSelf)
+                ? new ForegroundWindowState { ProcessName = "", Title = "" }
+                : state;
+
+            var matched = Match(s, evalState.ProcessName, evalState.IsMaximized, evalState.IsFullscreen);
             string newId = matched != null ? (matched.Id ?? "") : "";
             bool changed = !string.Equals(_lastActiveId, newId, StringComparison.Ordinal)
                         || !ReferenceEquals(s.EffectiveScene, matched);
@@ -263,17 +290,23 @@ namespace EdgePad
             s.EffectiveScene = matched;
             _lastActiveId = newId;
 
-            // 清除已离开窗口的手动抑制记录
+            bool byVideoRule = MatchAutoVideoRule(s, evalState);
+            bool bySceneRule = matched != null && matched.AutoVideoMode;
+            string autoVideoKey = bySceneRule ? ("scene:" + newId) : (byVideoRule ? "video:auto" : "");
+
+            // 清除已离开窗口或已变更规则的手动抑制记录
             if (_suppressedAutoVideoHwnd != IntPtr.Zero
-                && (state.Hwnd != _suppressedAutoVideoHwnd || !string.Equals(newId, _suppressedAutoVideoSceneId, StringComparison.Ordinal)))
+                && (evalState.Hwnd != _suppressedAutoVideoHwnd || !string.Equals(autoVideoKey, _suppressedAutoVideoSceneId, StringComparison.Ordinal)))
             {
                 _suppressedAutoVideoHwnd = IntPtr.Zero;
                 _suppressedAutoVideoSceneId = null;
             }
 
-            // 联动视频模式：匹配带 AutoVideoMode 的方案自动开启；离开时仅退出由方案自动开启的视频模式
-            bool wantAutoVideo = matched != null && matched.AutoVideoMode
-                && !(state.Hwnd == _suppressedAutoVideoHwnd && string.Equals(newId, _suppressedAutoVideoSceneId, StringComparison.Ordinal));
+            // 联动视频模式：命中视频模式自动规则或带 AutoVideoMode 的方案自动开启；离开时仅退出由自动规则开启的视频模式
+            bool suppressed = !string.IsNullOrEmpty(autoVideoKey)
+                && evalState.Hwnd == _suppressedAutoVideoHwnd
+                && string.Equals(autoVideoKey, _suppressedAutoVideoSceneId, StringComparison.Ordinal);
+            bool wantAutoVideo = (bySceneRule || byVideoRule) && !suppressed;
 
             if (wantAutoVideo)
             {
@@ -292,8 +325,8 @@ namespace EdgePad
 
             if (changed)
             {
-                string reason = string.Equals(mode, "auto", StringComparison.OrdinalIgnoreCase)
-                    ? (matched != null ? ("自动匹配：" + (string.IsNullOrEmpty(state.ProcessName) ? "窗口状态" : state.ProcessName)) : "恢复通用方案")
+                string reason = isAuto
+                    ? (matched != null ? ("自动匹配：" + (string.IsNullOrEmpty(evalState.ProcessName) ? "窗口状态" : evalState.ProcessName)) : "恢复通用方案")
                     : (matched != null ? "手动切换" : "锁定通用方案");
                 var h = ActiveChanged;
                 if (h != null) h(matched, reason);

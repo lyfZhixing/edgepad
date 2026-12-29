@@ -218,6 +218,9 @@ namespace EdgePad
         public bool VideoImmersive { get; set; }               // 视频模式二级开关：全板沉浸锁（屏蔽中央区单指光标）
         public bool VideoStatusBadge { get; set; } = true;     // 视频模式激活时在屏幕右上角显示低透明度状态角标
         public string VideoPlayerPreset { get; set; } = "auto"; // auto / browser / potplayer / vlc / mpv / generic
+        public bool VideoAutoEnable { get; set; }              // 全屏/最大化指定程序时自动进入视频模式
+        public string VideoAutoTrigger { get; set; } = SceneTriggerModes.Fullscreen; // fullscreen / maximized_or_fullscreen
+        public List<string> VideoAutoProcesses { get; set; } = new List<string>();   // 触发自动视频模式的进程列表（留空=任意全屏窗口）
         public double NumpadMargin { get; set; } = 0.09;       // 数字小键盘外圈防误触留白比例（默认 9%）
         public bool NumpadRightAlign { get; set; }             // 数字小键盘右利手模式（有效区靠右占 75% 宽度）
         public bool NumpadSound { get; set; } = true;          // 数字小键盘按键轻触微音效
@@ -489,6 +492,21 @@ namespace EdgePad
                 else s.SceneProfiles[i].Normalize();
             }
             if (string.IsNullOrWhiteSpace(s.ActiveSceneMode)) s.ActiveSceneMode = "auto";
+            s.VideoAutoTrigger = string.Equals(s.VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
+                ? SceneTriggerModes.MaximizedOrFullscreen
+                : SceneTriggerModes.Fullscreen;
+            if (s.VideoAutoProcesses == null) s.VideoAutoProcesses = new List<string>();
+            else
+            {
+                var dedup = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < s.VideoAutoProcesses.Count; i++)
+                {
+                    string np = ForegroundApp.NormalizeProc(s.VideoAutoProcesses[i]);
+                    if (!string.IsNullOrEmpty(np) && seen.Add(np)) dedup.Add(np);
+                }
+                s.VideoAutoProcesses = dedup;
+            }
             if (s.ExtraPalmZones == null) s.ExtraPalmZones = new List<PalmZoneRect>();
             for (int i = s.ExtraPalmZones.Count - 1; i >= 0; i--)
             {

@@ -420,9 +420,11 @@
         <!-- 舞台 D：方案与云同步 -->
         <ScrollViewer x:Name="StageSync" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
           <StackPanel>
-            <TextBlock Text="手势方案与 WebDAV 云同步" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF"/>
-            <TextBlock Text="统一管理配置导入导出、多设备 WebDAV 同步、恢复默认与版本更新。"
+            <TextBlock Text="触控板方案与云同步" FontSize="15" FontWeight="SemiBold" Foreground="#FFFFFF"/>
+            <TextBlock Text="集中管理多套触控板情景方案（按程序/最大化/全屏自动切换），以及配置导入导出与 WebDAV 同步。"
                        FontSize="11.5" Foreground="#8E92A8" Margin="0,3,0,14"/>
+
+            <StackPanel x:Name="SyncScenesPanel" Margin="0,0,0,12"/>
 
             <Border Background="#141622" BorderBrush="{StaticResource Line}" BorderThickness="1"
                     CornerRadius="14" Padding="16,14" Margin="0,0,0,12">
@@ -458,11 +460,13 @@
         <DockPanel>
           <!-- 仅在「边缘与角落 / 全板与自录」页显示的触控板方案切换条 -->
           <DockPanel x:Name="SceneEditBar" DockPanel.Dock="Top" Margin="0,0,0,8">
-            <Button x:Name="BtnNewScene" DockPanel.Dock="Right" Content="+ 新建方案"
-                    Style="{StaticResource GhostButton}" Padding="9,4" FontSize="11" Margin="6,0,0,0"
-                    ToolTip="新建一套触控板方案（可绑定指定程序、最大化/全屏自动切换与视频模式联动）"/>
-            <ComboBox x:Name="CmbEditScene" FontSize="11.5" VerticalAlignment="Center"
-                      ToolTip="选择要查看和编辑的触控板方案（未覆盖的手势自动继承通用方案）"/>
+            <Button x:Name="BtnNewScene" DockPanel.Dock="Right" Content="管理方案"
+                    Style="{StaticResource GhostButton}" Height="28" Padding="10,0" FontSize="11" Margin="6,0,0,0"
+                    VerticalAlignment="Center"
+                    ToolTip="前往「方案与云同步」新建、编辑、锁定或删除触控板情景方案"/>
+            <ComboBox x:Name="CmbEditScene" Height="28" FontSize="11.5" VerticalAlignment="Center"
+                      VerticalContentAlignment="Center"
+                      ToolTip="切换当前要编辑手势的触控板方案（未覆盖的手势自动继承通用方案）"/>
           </DockPanel>
 
           <!-- 仅在「边缘与角落」页显示的二级分段栏：边缘滑动 / 边缘点击 -->

@@ -48,6 +48,9 @@ namespace EdgePad
         public bool VideoImmersive { get; set; }
         public bool VideoStatusBadge { get; set; } = true;
         public string VideoPlayerPreset { get; set; } = "auto";
+        public bool VideoAutoEnable { get; set; }
+        public string VideoAutoTrigger { get; set; } = SceneTriggerModes.Fullscreen;
+        public List<string> VideoAutoProcesses { get; set; } = new List<string>();
         public double PalmX0 { get; set; } = 0.72;
         public double PalmY0 { get; set; } = 0.62;
         public bool PalmBlockPointer { get; set; } = true;
@@ -97,6 +100,9 @@ namespace EdgePad
             p.VideoImmersive = s.VideoImmersive;
             p.VideoStatusBadge = s.VideoStatusBadge;
             p.VideoPlayerPreset = s.VideoPlayerPreset ?? "auto";
+            p.VideoAutoEnable = s.VideoAutoEnable;
+            p.VideoAutoTrigger = string.IsNullOrWhiteSpace(s.VideoAutoTrigger) ? SceneTriggerModes.Fullscreen : s.VideoAutoTrigger;
+            p.VideoAutoProcesses = s.VideoAutoProcesses != null ? new List<string>(s.VideoAutoProcesses) : new List<string>();
             p.PalmX0 = s.PalmX0;
             p.PalmY0 = s.PalmY0;
             p.PalmBlockPointer = s.PalmBlockPointer;
@@ -223,6 +229,11 @@ namespace EdgePad
             s.VideoImmersive = VideoImmersive;
             s.VideoStatusBadge = VideoStatusBadge;
             s.VideoPlayerPreset = string.IsNullOrEmpty(VideoPlayerPreset) ? "auto" : VideoPlayerPreset;
+            s.VideoAutoEnable = VideoAutoEnable;
+            s.VideoAutoTrigger = string.Equals(VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
+                ? SceneTriggerModes.MaximizedOrFullscreen
+                : SceneTriggerModes.Fullscreen;
+            s.VideoAutoProcesses = VideoAutoProcesses != null ? new List<string>(VideoAutoProcesses) : new List<string>();
             s.PalmX0 = Clamp(PalmX0, 0.2, 0.95);
             s.PalmY0 = Clamp(PalmY0, 0.2, 0.95);
             s.PalmBlockPointer = PalmBlockPointer;
@@ -288,6 +299,7 @@ namespace EdgePad
             p.StrokeTemplates = CopyTemplates(StrokeTemplates);
             p.ExtraPalmZones = CopyPalmZones(ExtraPalmZones);
             p.SceneProfiles = CopySceneProfiles(SceneProfiles);
+            p.VideoAutoProcesses = VideoAutoProcesses != null ? new List<string>(VideoAutoProcesses) : new List<string>();
             return p;
         }
 
