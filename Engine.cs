@@ -51,6 +51,8 @@ namespace EdgePad
         private const double MinPinchDelta = 0.022;
         private const double PinchMaxDrift = 0.045;
         private const double DragLockDrift = 0.020;
+        private const int PinchCooldownMs = 350;
+        private long _lastPinchFireMs = -10000;
         private const double MinSpread = 0.01;
         private IntPtr _dragHwnd;
         private double _dragCx, _dragCy;
@@ -852,8 +854,9 @@ namespace EdgePad
                 || (_dragging && Math.Max(Math.Abs(cx - _dragCx), Math.Abs(cy - _dragCy)) >= DragLockDrift))
                 _fiveDragLocked = true;
 
-            // 捏合 = 未进入拖动锁定 + 间距绝对/相对变化都够大 + 捏合形变主导质心平移
+            // 捏合 = 未进入拖动锁定 + 间距绝对/相对变化都够大 + 捏合形变主导质心平移 + 冷却窗外
             if (!_pinchFired && !_fiveDragLocked && _spread0 > MinSpread
+                && (nowMs - _lastPinchFireMs >= PinchCooldownMs)
                 && _fiveMaxDrift < PinchMaxDrift
                 && spreadDelta >= MinPinchDelta
                 && drift <= spreadDelta * 0.9)
@@ -867,6 +870,11 @@ namespace EdgePad
             if (!_dragging)
             {
                 if ((spec.Kind != "windowdrag" && spec.Kind != "mousedrag" && spec.Kind != "middledrag") || !spec.Enabled) { _multi = true; Trace?.Invoke("五指：拖动动作未启用，忽略"); return; }
+
+                // 若同时绑了五指捏合且当前明显处于捏合形变（间距变化主导平移），暂缓进入拖动抓取
+                if ((HasAction("PAD.pinchin") || HasAction("PAD.pinchout"))
+                    && spreadDelta >= MinPinchDelta * 0.5 && drift <= spreadDelta * 0.9)
+                    return;
 
                 // 稳定门槛：五指必须先落稳 DragArmMs，期间不跟手。
                 // 这样"手指陆续落下"的时间窗里没有位移，系统不会把它解读成三指滑动手势。
@@ -1008,8 +1016,9 @@ namespace EdgePad
                 || (_threeDragging && Math.Max(Math.Abs(cxN - _threeCx), Math.Abs(cyN - _threeCy)) >= DragLockDrift))
                 _threeDragLocked = true;
 
-            // 三指捏合 = 未进入拖动锁定 + 间距绝对/相对变化都够大 + 捏合形变主导质心平移
+            // 三指捏合 = 未进入拖动锁定 + 间距绝对/相对变化都够大 + 捏合形变主导质心平移 + 冷却窗外
             if (!_threePinchFired && !_threeDragLocked && _threeSpread0 > MinSpread
+                && (nowMs - _lastPinchFireMs >= PinchCooldownMs)
                 && _threeMaxDrift < PinchMaxDrift
                 && spreadDelta >= MinPinchDelta
                 && drift <= spreadDelta * 0.9)
@@ -1033,6 +1042,11 @@ namespace EdgePad
             if (!dragArmed) return;
 
             if (!_threeDragging && !_threeFired && nowMs - _threeAtMs < ThreeArmMs) return;
+
+            // 若同时绑了三指捏合且当前明显处于捏合形变（间距变化主导平移），暂缓进入拖动抓取
+            if (!_threeDragging && (HasAction("PAD.pinchin3") || HasAction("PAD.pinchout3"))
+                && spreadDelta >= MinPinchDelta * 0.5 && drift <= spreadDelta * 0.9)
+                return;
 
             if (spec.Kind == "windowdrag")
             {
@@ -1188,6 +1202,7 @@ namespace EdgePad
         {
             _threePinchFired = true;
             _threeStrokeInvalid = true;
+            _lastPinchFireMs = Now();
             CancelThreeDrag();
             Trace?.Invoke("三指" + name + "捏合 间距比=" + ratio.ToString("0.00"));
             Notify?.Invoke("三指" + name + "捏合");
@@ -1250,6 +1265,7 @@ namespace EdgePad
         private void FirePinch(string key, string name, double ratio)
         {
             _pinchFired = true;
+            _lastPinchFireMs = Now();
             CancelDrag();
             Trace?.Invoke("五指" + name + "捏合 间距比=" + ratio.ToString("0.00"));
             Notify?.Invoke("五指" + name + "捏合");

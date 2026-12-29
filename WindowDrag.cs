@@ -36,6 +36,9 @@ namespace EdgePad
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
+        private IntPtr _capturedHwnd;
+        private int _capturedX;
+        private int _capturedY;
 
         public int ScreenWidth { get { return Native.GetSystemMetrics(0); } }
         public int ScreenHeight { get { return Native.GetSystemMetrics(1); } }
@@ -59,20 +62,30 @@ namespace EdgePad
             // 桌面/任务栏/开始菜单不是可拖动窗口
             if (IsSystemWindow(h)) return false;
 
-            if (Native.IsZoomed(h)) Native.ShowWindow(h, 9);   // SW_RESTORE，最大化窗口先还原
-
+            // 延迟还原最大化窗口：不要在 TryCapture 刚抓取时就 SW_RESTORE，
+            // 否则三指/五指捏合触发「最大化⇄最小化」前窗口已被还原，会直接误判成最小化。
             Native.RECT r;
             if (!Native.GetWindowRect(h, out r)) return false;
 
             hwnd = h;
             x = r.Left;
             y = r.Top;
+            _capturedHwnd = h;
+            _capturedX = x;
+            _capturedY = y;
             return true;
         }
 
         public void Move(IntPtr hwnd, int x, int y)
         {
             if (hwnd == IntPtr.Zero) return;
+            if (Native.IsZoomed(hwnd))
+            {
+                // 真正产生拖动位移后才还原最大化窗口，避免捏合期间微抖动误还原
+                if (hwnd == _capturedHwnd && Math.Abs(x - _capturedX) < 6 && Math.Abs(y - _capturedY) < 6)
+                    return;
+                Native.ShowWindow(hwnd, 9);   // SW_RESTORE
+            }
             Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
 

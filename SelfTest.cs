@@ -2691,6 +2691,31 @@ namespace EdgePad
                 return leftOk && idempotentLeft && rightOk;
             }, "窗口幂等贴左/右半屏坐标或 DWM 边框补偿异常");
 
+            CheckBool(sb, "三指拖动窗口 + 三指捏合最大化⇄最小化：慢速捏合不提前抓取拖动，且防抬手丢指连发误最小化", () =>
+            {
+                var target = new FakeTarget();
+                long t = 10000;
+                var fired = Play(e =>
+                {
+                    e.Target = target;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    e.S.Set("PAD.pinchin3", Actions.FromPreset("wincycle"));
+
+                    // 1. 慢速捏合（总时长 140ms > ThreeArmMs=70ms）：间距逐步收拢，质心不动
+                    FeedSpread3(e, 900, 640, 260); t += 50;
+                    FeedSpread3(e, 900, 640, 230); t += 40; // 已超过 ThreeArmMs=70ms，但正在捏合，绝不能提前抓窗口
+                    FeedSpread3(e, 900, 640, 170); t += 30; // 命中向内捏合（第 1 次触发 wincycle）
+
+                    // 2. 抬手期间短暂丢指（>80ms）后又恢复 3 指继续收拢（仍在 350ms 冷却窗内）：不得二次触发导致误最小化
+                    Feed(e, 2, 900, 640); t += 95;
+                    FeedSpread3(e, 900, 640, 170); t += 20;
+                    FeedSpread3(e, 900, 640, 100); t += 20;
+                    Feed(e, 0, 0, 0);
+                }, null, () => t);
+
+                return target.Captures == 0 && fired.Count == 1 && fired[0] == "PAD.pinchin3";
+            }, "三指慢速捏合期间误触发了拖动抓取或抬手丢指连发两次捏合");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());
