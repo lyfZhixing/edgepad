@@ -27,8 +27,9 @@ namespace EdgePad
         private const uint WHDR_DONE = 0x00000001;
         private const int BufCount = 4;
         private const int BufSamples = 256;          // ~11.6ms / 缓冲，4 块共 ~46ms
-        private const int IdleCloseMs = 12000;       // 无触控无播放 12 秒后自动关流，不阻碍系统休眠
-        private const int ColdWarmupBufs = 4;        // 冷启动先送 ~46ms 静音唤醒功放，防止第一声被吞
+        private const int IdleCloseMs = 60000;       // 无触控无播放 60 秒后自动关流（减少频繁冷启且不阻碍系统休眠）
+        private const int ColdWarmupBufs = 12;       // 冷启动先送 ~139ms 不可闻极微弱底噪（±1 LSB）唤醒功放 DAC，防止第一声被吞
+        private const int StallTimeoutMs = 500;      // 缓冲全部滞留超过 500ms 判定设备异常，强制重置重开默认设备
         private const int MaxVoices = 8;
 
         // 供 RenderForTest 生成标准 WAV 时保留尾部静音缓冲
@@ -323,6 +324,14 @@ namespace EdgePad
             }
         }
 
+        /// <summary>生成冷启动唤醒底噪（±1 LSB ≈ -90dB，人耳不可闻但可唤醒 Realtek/Senary/Intel SST 功放）。</summary>
+        internal static void FillWarmupDither(short[] dst)
+        {
+            if (dst == null) return;
+            for (int i = 0; i < dst.Length; i++)
+                dst[i] = (short)((i & 1) == 0 ? 1 : -1);
+        }
+
         private static void AudioLoop()
         {
             int hdrSize = Marshal.SizeOf(typeof(WAVEHDR));
@@ -392,22 +401,29 @@ namespace EdgePad
                     {
                         _streamOpen = true;
                         int warmupLeft = ColdWarmupBufs;
+                        long lastProgressMs = Environment.TickCount64;
 
                         while (!_stopping && !deviceError)
                         {
                             bool submitted = false;
+                            int busyCount = 0;
                             for (int i = 0; i < BufCount; i++)
                             {
                                 if (inFlight[i])
                                 {
                                     uint flags = (uint)Marshal.ReadInt32(hdrPtrs[i], flagsOffset);
-                                    if ((flags & WHDR_DONE) == 0) continue;
+                                    if ((flags & WHDR_DONE) == 0)
+                                    {
+                                        busyCount++;
+                                        continue;
+                                    }
                                     inFlight[i] = false;
+                                    lastProgressMs = Environment.TickCount64;
                                 }
 
                                 if (warmupLeft > 0)
                                 {
-                                    Array.Clear(bufs[i], 0, bufs[i].Length);
+                                    FillWarmupDither(bufs[i]);
                                     warmupLeft--;
                                 }
                                 else
@@ -422,9 +438,17 @@ namespace EdgePad
                                 }
                                 inFlight[i] = true;
                                 submitted = true;
+                                lastProgressMs = Environment.TickCount64;
                             }
 
                             if (deviceError) break;
+
+                            // 驱动切换/休眠唤醒导致缓冲永久不归还 WHDR_DONE 时主动自愈重开设备
+                            if (busyCount == BufCount && Environment.TickCount64 - lastProgressMs >= StallTimeoutMs)
+                            {
+                                deviceError = true;
+                                break;
+                            }
 
                             if (!HasActiveVoices()
                                 && Environment.TickCount64 - Volatile.Read(ref _lastActivityMs) >= IdleCloseMs)

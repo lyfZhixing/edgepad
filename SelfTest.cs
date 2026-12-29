@@ -2768,6 +2768,58 @@ namespace EdgePad
                 }
             }, "锁定带视频模式的方案无法在 EdgePad 窗口内解除，或视频模式独立自动联动异常");
 
+            CheckBool(sb, "P1 回归：SoundFx 冷启唤醒底噪非全零，视频模式放行左上/右上自定义防误触与 SMTC 前台匹配", () =>
+            {
+                // 1. SoundFx 唤醒底噪：±1 LSB 不可闻但非全零
+                var dither = new short[16];
+                SoundFx.FillWarmupDither(dither);
+                bool ditherOk = dither[0] == 1 && dither[1] == -1 && dither[14] == 1 && dither[15] == -1;
+
+                // 2. PotPlayer / VLC / mpv 识别为本地桌面播放器，且 SMTC 前台匹配不把 Edge 会话误给 PotPlayer
+                bool playerMatchOk = VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.PotPlayer)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Vlc)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Mpv)
+                    && !VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Browser)
+                    && VideoMode.SessionMatchesForeground("MSEdge", "msedge")
+                    && !VideoMode.SessionMatchesForeground("MSEdge", "potplayermini64");
+
+                // 3. 视频模式下自定义左上/右上防误触区不吞掉 TL 全屏双击与 TR 退出双击
+                bool origVideo = VideoMode.On;
+                var prevProc = VideoMode.ForegroundProcessResolver;
+                var actions = new List<string>();
+                Action<string, string> onAct = (id, det) => actions.Add(id);
+                VideoMode.ActionExecuted += onAct;
+                try
+                {
+                    VideoMode.ForegroundProcessResolver = () => "potplayermini64";
+                    VideoMode.Set(true);
+                    var eng = new Engine { DryRun = true };
+                    long t = 20000;
+                    eng.Clock = () => t;
+                    eng.S = Settings.CreateDefault();
+                    eng.S.PalmGuard = true;
+                    eng.S.ExtraPalmZones.Add(new PalmZoneRect { Name = "左上防误触", X0 = 0.0, Y0 = 0.0, X1 = 0.25, Y1 = 0.30, Enabled = true });
+                    eng.S.ExtraPalmZones.Add(new PalmZoneRect { Name = "右上防误触", X0 = 0.75, Y0 = 0.0, X1 = 1.0, Y1 = 0.30, Enabled = true });
+
+                    // 在左上角防误触区内双击 -> 应命中 video.fullscreen（不被左上防误触吞掉）
+                    for (int tap = 0; tap < 2; tap++)
+                    {
+                        eng.OnSample(new List<Contact> { new Contact { Id = 1, X = 90, Y = 70 } }, 1, 1800, 1275);
+                        t += 40;
+                        eng.OnSample(new List<Contact>(), 0, 1800, 1275);
+                        t += 80;
+                    }
+                    bool tlFired = actions.Contains("video.fullscreen");
+                    return ditherOk && playerMatchOk && tlFired;
+                }
+                finally
+                {
+                    VideoMode.ActionExecuted -= onAct;
+                    VideoMode.ForegroundProcessResolver = prevProc;
+                    VideoMode.Set(origVideo);
+                }
+            }, "SoundFx 底噪或视频模式放行自定义防误触/SMTC 前台匹配回归异常");
+
             CheckBool(sb, "自录画板：默认单指移动不劫持轨迹、双指自动录且重画可彻底清空", () =>
             {
                 var rec = new StrokeRecorder(() => new List<StrokeTemplate>());

@@ -246,8 +246,39 @@ namespace EdgePad
 
         // ===================== 统一手势拦截入口 =====================
 
+        /// <summary>桌面本地播放器优先走前台键盘快捷键，避免被后台浏览器的 SMTC 媒体会话劫持。</summary>
+        internal static bool IsLocalDesktopPlayer(VideoPlayerKind kind)
+        {
+            return kind == VideoPlayerKind.PotPlayer
+                || kind == VideoPlayerKind.Vlc
+                || kind == VideoPlayerKind.Mpv;
+        }
+
+        /// <summary>判定 SMTC 会话来源是否与当前前台进程匹配，防止后台标签页/音乐软件抢走前景播放器的控制权。</summary>
+        internal static bool SessionMatchesForeground(string sourceAppId, string foregroundProc)
+        {
+            if (string.IsNullOrWhiteSpace(sourceAppId)) return false;
+            string fg = ForegroundApp.NormalizeProc(foregroundProc);
+            if (string.IsNullOrEmpty(fg)) return true;
+            string src = sourceAppId.ToLowerInvariant();
+            if (src.IndexOf(fg, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (fg == "msedge" && src.IndexOf("edge", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (fg == "chrome" && src.IndexOf("chrome", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (fg == "firefox" && src.IndexOf("firefox", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (fg == "microsoft.media.player" && src.IndexOf("zunemusic", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (fg == "video.ui" && src.IndexOf("zunevideo", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            return false;
+        }
+
+        private static bool IsSessionMatchingForeground(GlobalSystemMediaTransportControlsSession session)
+        {
+            if (session == null) return false;
+            try { return SessionMatchesForeground(session.SourceAppUserModelId, GetForegroundProcessName()); }
+            catch { return false; }
+        }
+
         /// <summary>单指落入边缘或沉浸中央区时初始化状态。</summary>
-        public static void BeginEdge(string edge, double nx, double ny, long now, bool dryRun = false)
+        public static void BeginEdge(string edge, double nx, double ny, long now, bool dryRun = false, string preset = "auto")
         {
             _activeEdge = edge;
             _edgeSx = nx;
@@ -263,7 +294,11 @@ namespace EdgePad
             _immAxis = 0;
 
             if (!dryRun && (edge == "B" || edge == "PAD"))
-                BeginScrubInternal(false);
+            {
+                var kind = DetectPlayer(preset);
+                if (!IsLocalDesktopPlayer(kind))
+                    BeginScrubInternal(false);
+            }
         }
 
         /// <summary>
@@ -463,7 +498,7 @@ namespace EdgePad
                 case "B":
                 case "PAD":
                     EmitAction("video.playpause", zone);
-                    if (!dryRun) TogglePlayPause();
+                    if (!dryRun) TogglePlayPause(preset);
                     return true;
 
                 case "L":
@@ -979,10 +1014,22 @@ namespace EdgePad
             EmitAction("video.prev", preset);
             if (dryRun) return;
 
+            // 本地桌面播放器（PotPlayer/VLC/mpv）直接发前台原生切集键，避免被后台浏览器 SMTC 劫持
+            if (IsLocalDesktopPlayer(kind))
+            {
+                string key = kind == VideoPlayerKind.PotPlayer ? "PgUp"
+                           : kind == VideoPlayerKind.Vlc ? "P"
+                           : "Shift+,";
+                if (key == "P" || key == "Shift+,") KeySender.SendChordBypassIme(key);
+                else KeySender.SendChord(key);
+                Post("上一集", PlayerLabel(kind, site) + " · " + key, -1);
+                return;
+            }
+
             Task.Run(() =>
             {
                 var s = SessionBlocking();
-                if (s != null)
+                if (s != null && IsSessionMatchingForeground(s))
                 {
                     try
                     {
@@ -995,9 +1042,7 @@ namespace EdgePad
                     }
                     catch { }
                 }
-                string fallback = kind == VideoPlayerKind.PotPlayer ? "PgUp"
-                                : kind == VideoPlayerKind.Vlc ? "P"
-                                : "MediaPrev";
+                string fallback = "MediaPrev";
                 KeySender.SendChord(fallback);
                 Post("上一集", PlayerLabel(kind, site) + " · " + fallback, -1);
             });
@@ -1032,10 +1077,22 @@ namespace EdgePad
             EmitAction("video.next", preset);
             if (dryRun) return;
 
+            // 本地桌面播放器（PotPlayer/VLC/mpv）直接发前台原生切集键，避免被后台浏览器 SMTC 劫持
+            if (IsLocalDesktopPlayer(kind))
+            {
+                string key = kind == VideoPlayerKind.PotPlayer ? "PgDn"
+                           : kind == VideoPlayerKind.Vlc ? "N"
+                           : "Shift+.";
+                if (key == "N" || key == "Shift+.") KeySender.SendChordBypassIme(key);
+                else KeySender.SendChord(key);
+                Post("下一集", PlayerLabel(kind, site) + " · " + key, -1);
+                return;
+            }
+
             Task.Run(() =>
             {
                 var s = SessionBlocking();
-                if (s != null)
+                if (s != null && IsSessionMatchingForeground(s))
                 {
                     try
                     {
@@ -1048,9 +1105,7 @@ namespace EdgePad
                     }
                     catch { }
                 }
-                string fallback = kind == VideoPlayerKind.PotPlayer ? "PgDn"
-                                : kind == VideoPlayerKind.Vlc ? "N"
-                                : "MediaNext";
+                string fallback = "MediaNext";
                 KeySender.SendChord(fallback);
                 Post("下一集", PlayerLabel(kind, site) + " · " + fallback, -1);
             });
@@ -1094,9 +1149,9 @@ namespace EdgePad
             if (!_on) return false;
 
             var s = SessionFast();
-            if (s == null)
+            if (s == null || !IsSessionMatchingForeground(s))
             {
-                if (notifyFailure) Post("视频模式", "没有检测到正在播放的媒体", -1);
+                if (notifyFailure) Post("视频模式", "没有检测到前台播放器的媒体会话", -1);
                 return false;
             }
 
@@ -1190,15 +1245,31 @@ namespace EdgePad
             }
         }
 
-        /// <summary>双击底部边缘：定向播放 / 暂停，失败时退回媒体键。</summary>
-        public static void TogglePlayPause()
+        /// <summary>双击底部边缘：本地桌面播放器直接发 Space；浏览器/系统播放器优先匹配前台 SMTC，失败回退 Space/媒体键。</summary>
+        public static void TogglePlayPause(string preset = "auto")
         {
+            var kind = DetectPlayer(preset);
+            if (IsLocalDesktopPlayer(kind))
+            {
+                KeySender.SendChord("Space");
+                Post("播放 / 暂停", PlayerLabel(kind) + " · Space", -1);
+                return;
+            }
+
             Task.Run(() =>
             {
                 var s = SessionBlocking();
-                if (s == null)
+                if (s == null || !IsSessionMatchingForeground(s))
                 {
-                    FallbackMediaKey("没读到播放器信息");
+                    if (kind == VideoPlayerKind.Browser || kind == VideoPlayerKind.GlobalSpeed)
+                    {
+                        KeySender.SendChord("Space");
+                        Post("播放 / 暂停", PlayerLabel(kind) + " · Space", -1);
+                    }
+                    else
+                    {
+                        FallbackMediaKey("前台无匹配媒体会话");
+                    }
                     return;
                 }
 

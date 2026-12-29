@@ -140,10 +140,11 @@ namespace EdgePad
 
         private bool InPalmZone(double nx, double ny)
         {
-            // 视频模式下自动放行右边缘和底边缘（含 BR 角落），避免吞掉音量/进度/下一集操作
+            // 视频模式下自动放行四条边缘带及四个角落，避免自定义左上/右上/左下/右下防误触区吞掉观影控制与四角双击
             if (VideoMode.On)
             {
-                if (nx >= 1 - EffBand(S.BandR) || ny >= 1 - EffBand(S.BandB))
+                if (nx <= EffBand(S.BandL) || nx >= 1 - EffBand(S.BandR)
+                    || ny <= EffBand(S.BandT) || ny >= 1 - EffBand(S.BandB))
                     return false;
             }
             // 统一防误触区列表（默认含右下角，用户可自由增删、开关或拖拽调大小/位置）
@@ -661,7 +662,7 @@ namespace EdgePad
                 _moved = false;
                 _steps = 0;
 
-                if (VideoMode.On) VideoMode.BeginEdge(_edge, nx, ny, now, DryRun);
+                if (VideoMode.On) VideoMode.BeginEdge(_edge, nx, ny, now, DryRun, S.VideoPlayerPreset);
 
                 // 该边缘绑定了双击动作（或处于视频模式）时，短暂屏蔽系统“点按即点击”合成的那次点击
                 bool videoTap = VideoMode.On;

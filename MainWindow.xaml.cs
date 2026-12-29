@@ -792,6 +792,15 @@ namespace EdgePad
                 return;
             }
 
+            // 若由右上角双击/手势等非自动路径关闭了自动开启的视频模式，记录当前窗口抑制避免 250ms 后被自动重新拉起
+            if (!on && SceneManager.VideoAutoActivated)
+            {
+                string autoKey = (_engine.S.EffectiveScene != null && _engine.S.EffectiveScene.AutoVideoMode)
+                    ? ("scene:" + _engine.S.EffectiveScene.Id)
+                    : (_engine.S.VideoAutoEnable ? "video:auto" : "");
+                SceneManager.OnManualVideoModeChanged(false, _lastFgState.Hwnd, autoKey);
+            }
+
             if (_tray != null) _tray.SetVideoMode(on);
             TxtVideoMode.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             VideoBadge.Sync(on && _engine.S.VideoStatusBadge, _engine.S.VideoImmersive);
@@ -3168,6 +3177,38 @@ namespace EdgePad
             }
             autoVidCard.Child = autoVidStack;
             BindingsPanel.Children.Add(autoVidCard);
+
+            // 1.8 已适配播放器与四角操作说明卡片
+            var compatCard = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x13, 0x15, 0x20)),
+                BorderBrush = cardBd,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(11),
+                Padding = new Thickness(12, 9, 12, 9),
+                Margin = new Thickness(0, 0, 0, 10)
+            };
+            var compatStack = new StackPanel();
+            compatStack.Children.Add(new TextBlock
+            {
+                Text = "已适配播放器与手势说明",
+                Foreground = textBrush,
+                FontSize = 11.8,
+                FontWeight = FontWeights.SemiBold,
+                Margin = new Thickness(0, 0, 0, 4)
+            });
+            compatStack.Children.Add(new TextBlock
+            {
+                Text = "• 桌面播放器：PotPlayer（Space/←→/C·X·Z/Enter/PgUp·PgDn）、VLC、mpv、Windows 媒体播放器\n"
+                     + "• 浏览器（Edge / Chrome / Firefox 等）：B站（Space/←→/F/[·]，双指长按临时 2×）、YouTube（全套支持）、腾讯视频（倍速建议装 Global Speed 插件）\n"
+                     + "• 四角均为「双击」触发：左上全屏 · 右上退出视频模式 · 左下上一集 · 右下下一集（视频模式下自动放行四边与四角防误触区；若播放器以管理员运行，请托盘右键以管理员重启 EdgePad）",
+                Foreground = dimBrush,
+                FontSize = 10.6,
+                LineHeight = 16,
+                TextWrapping = TextWrapping.Wrap
+            });
+            compatCard.Child = compatStack;
+            BindingsPanel.Children.Add(compatCard);
 
             // 2. 参数设置卡片（边缘宽度、播放器策略、夜间亮度、沉浸锁、状态角标）
             var cfgCard = new Border
