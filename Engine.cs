@@ -66,6 +66,8 @@ namespace EdgePad
         // 下一次拖动抓到的还是它，不会因为指针留在原地而误抓窗口挪走后露出来的那个。
         private bool _grabCursor;
         private int _grabOffX, _grabOffY;
+        private bool _clipSet;
+        private int _clipX, _clipY;
 
         // 三指手势状态：拖动 / 向内捏合 / 向外捏合（v1.1.0 原版恢复）+ 质心轨迹（抬手按模板匹配）
         private bool _threeActive;
@@ -1181,9 +1183,12 @@ namespace EdgePad
 
             int mdx = (int)Math.Round((cx - _dragCx) * Target.ScreenWidth * S.DragGain);
             int mdy = (int)Math.Round((cy - _dragCy) * Target.ScreenHeight * S.DragGain);
-            Target.Move(_dragHwnd, _dragX0 + mdx, _dragY0 + mdy);
+            int dragToX = _dragX0 + mdx, dragToY = _dragY0 + mdy;
+            ResizeTelemetry.MarkMoveFrame();
+            Target.Move(_dragHwnd, dragToX, dragToY);
             // 窗口挪到哪，指针就跟到哪（保持抓取时指针在窗口内的相对位置）
-            FollowDragCursor(_dragHwnd);
+            // 用目标位置算指针，不等后台线程把窗口挪完，指针不会比窗口慢一拍
+            FollowDragCursor(_dragHwnd, dragToX, dragToY);
         }
 
         /// <summary>
@@ -1378,9 +1383,11 @@ namespace EdgePad
 
                 int mdx = (int)Math.Round((cxN - _threeCx) * Target.ScreenWidth * S.DragGain);
                 int mdy = (int)Math.Round((cyN - _threeCy) * Target.ScreenHeight * S.DragGain);
-                Target.Move(_threeHwnd, _threeX0 + mdx, _threeY0 + mdy);
+                int dragToX = _threeX0 + mdx, dragToY = _threeY0 + mdy;
+                ResizeTelemetry.MarkMoveFrame();
+                Target.Move(_threeHwnd, dragToX, dragToY);
                 // 窗口挪到哪，指针就跟到哪（保持抓取时指针在窗口内的相对位置）
-                FollowDragCursor(_threeHwnd);
+                FollowDragCursor(_threeHwnd, dragToX, dragToY);
                 return;
             }
 
@@ -1552,6 +1559,9 @@ namespace EdgePad
                 return;
             }
 
+            // 拖动最后一帧是在后台线程应用的：先等它落地，吸附判定和指针落点才准
+            if (!wasResizing && _threeHwnd != IntPtr.Zero) Target.FlushPlacement(_threeHwnd);
+
             if (!wasResizing && S.SnapEdges && _threeHwnd != IntPtr.Zero)
             {
                 SnapZone zone = Target.EvaluateSnap(_threeHwnd);
@@ -1617,6 +1627,9 @@ namespace EdgePad
                 Trace?.Invoke(btn == 2 ? "五指中键拖拽结束" : "五指左键拖拽结束");
                 return;
             }
+
+            // 拖动最后一帧是在后台线程应用的：先等它落地，吸附判定和指针落点才准
+            if (!wasResizing && _dragHwnd != IntPtr.Zero) Target.FlushPlacement(_dragHwnd);
 
             if (!wasResizing && S.SnapEdges && _dragHwnd != IntPtr.Zero)
             {
@@ -2312,6 +2325,7 @@ namespace EdgePad
         private void EnterThreeFingerResize(IntPtr hwnd, double cxN, double cyN, int fingers, int delayMs, string reason)
         {
             if (hwnd == IntPtr.Zero || _threeResize != null) return;
+            Target.FlushPlacement(hwnd);   // 拖动中切入缩放：以最终窗口矩形作为缩放基准
             int rx, ry, rw, rh;
             if (!Target.TryGetWindowRect(hwnd, out rx, out ry, out rw, out rh)) return;
             int curX, curY;
@@ -2341,6 +2355,8 @@ namespace EdgePad
             _threeStillAtMs = 0;
             if (_threeMouseButton != 0) { ResumeMouseDragMotion(cxN, cyN, nowMs); return; }
             if (_threeHwnd == IntPtr.Zero) { _threeCx = cxN; _threeCy = cyN; return; }
+            // 换指/进入缩放要以“最终”窗口矩形为基准：先等后台线程把上一帧移动应用完
+            Target.FlushPlacement(_threeHwnd);
             int rx, ry, rw, rh;
             if (Target.TryGetWindowRect(_threeHwnd, out rx, out ry, out rw, out rh))
             {
@@ -2413,8 +2429,10 @@ namespace EdgePad
             }
             int mdx = (int)Math.Round((cx - _threeCx) * Target.ScreenWidth * S.DragGain);
             int mdy = (int)Math.Round((cy - _threeCy) * Target.ScreenHeight * S.DragGain);
-            Target.Move(_threeHwnd, _threeX0 + mdx, _threeY0 + mdy);
-            FollowDragCursor(_threeHwnd);
+            int wx = _threeX0 + mdx, wy = _threeY0 + mdy;
+            ResizeTelemetry.MarkMoveFrame();
+            Target.Move(_threeHwnd, wx, wy);
+            FollowDragCursor(_threeHwnd, wx, wy);
             return true;
         }
 
@@ -2452,12 +2470,34 @@ namespace EdgePad
             return pad < 2 ? 2 : pad;
         }
 
-        /// <summary>窗口移动后把指针重新钉到“窗口左上角 + 抓取偏移”。</summary>
-        private void FollowDragCursor(IntPtr hwnd)
+        /// <summary>
+        /// 窗口移动后把指针重新钉到“窗口左上角 + 抓取偏移”。
+        /// wantX/wantY 给了本次请求的目标位置时按目标位置算（窗口实际位置由后台线程稍后追上，
+        /// 指针不必跟着慢一拍）；没给就按窗口当前实际矩形算。
+        /// </summary>
+        private void FollowDragCursor(IntPtr hwnd, int wantX = int.MinValue, int wantY = int.MinValue)
         {
             int x, y;
-            if (!DragCursorPoint(hwnd, out x, out y)) return;
+            if (!DragCursorPointAt(hwnd, wantX, wantY, out x, out y)) return;
             AnchorCursor(x, y);
+        }
+
+        private bool DragCursorPointAt(IntPtr hwnd, int wantX, int wantY, out int x, out int y)
+        {
+            x = 0;
+            y = 0;
+            if (!_grabCursor || hwnd == IntPtr.Zero) return false;
+
+            int rx, ry, w, h;
+            if (!Target.TryGetWindowRect(hwnd, out rx, out ry, out w, out h)) return false;
+
+            if (wantX != int.MinValue) rx = wantX;
+            if (wantY != int.MinValue) ry = wantY;
+
+            int pad = CursorInset(hwnd);
+            x = (int)Math.Clamp(rx + _grabOffX, rx + pad, rx + Math.Max(pad, w - pad - 1));
+            y = (int)Math.Clamp(ry + _grabOffY, ry + pad, ry + Math.Max(pad, h - pad - 1));
+            return true;
         }
 
         /// <summary>拖动结束（可能刚吸附过）：把指针落到窗口里，再解除限制。</summary>
@@ -2499,13 +2539,23 @@ namespace EdgePad
             return true;
         }
 
-        /// <summary>把指针移到 (x,y)；开启「冻结光标」时顺带钉在这一点，物理鼠标推不动它。</summary>
+        /// <summary>
+        /// 把指针移到 (x,y)；开启「冻结光标」时顺带钉在这一点，物理鼠标推不动它。
+        /// ClipCursor 会通知系统所有顶层窗口重新评估鼠标裁剪区，拖动时每帧都调用是笔没必要的系统开销：
+        /// 裁剪点没变就不重复调用。
+        /// </summary>
         private void AnchorCursor(int x, int y)
         {
-            if (S.FreezeCursor)
+            if (S.FreezeCursor && (!_clipSet || _clipX != x || _clipY != y))
             {
                 var r = new Native.RECT { Left = x, Top = y, Right = x + 1, Bottom = y + 1 };
-                if (Native.ClipCursor(ref r)) _frozen = true;
+                if (Native.ClipCursor(ref r))
+                {
+                    _frozen = true;
+                    _clipSet = true;
+                    _clipX = x;
+                    _clipY = y;
+                }
             }
             Target.SetCursor(x, y);
         }
@@ -2516,7 +2566,13 @@ namespace EdgePad
             Native.POINT p;
             if (!Native.GetCursorPos(out p)) return;
             var r = new Native.RECT { Left = p.X, Top = p.Y, Right = p.X + 1, Bottom = p.Y + 1 };
-            if (Native.ClipCursor(ref r)) _frozen = true;
+            if (Native.ClipCursor(ref r))
+            {
+                _frozen = true;
+                _clipSet = true;
+                _clipX = p.X;
+                _clipY = p.Y;
+            }
             else if (!DryRun) _frozen = true;
         }
 
@@ -2528,6 +2584,7 @@ namespace EdgePad
                 if (!DryRun) ClickSuppressor.DisarmPointerFreeze();
                 _frozen = false;
             }
+            _clipSet = false;
         }
 
         public void Shutdown()

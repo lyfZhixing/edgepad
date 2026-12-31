@@ -17,6 +17,7 @@ namespace EdgePad
             public Native.INPUT[] Batch;
             public Action Done;
             public int DelayMs;
+            public string Key;     // 可合并项的键（如连续鼠标移动）：队列里同键的旧项直接被最新一帧替换
         }
 
         private static readonly object Gate = new object();
@@ -24,22 +25,39 @@ namespace EdgePad
         private static Thread _worker;
         private static bool _run;
         private static volatile bool _inFlight;   // 已出队、SendInput 还没返回
+        private static Item _tail;                // 队列里最后一项（仍在排队，未出队）
 
         public static long Posted, Sent, Dropped;
         public static double LastMs;
 
         public static int Pending { get { lock (Gate) return Queue.Count; } }
 
-        public static void Post(Native.INPUT[] batch, Action done = null, int delayMs = 0, bool critical = false)
+        public static void Post(Native.INPUT[] batch, Action done = null, int delayMs = 0, bool critical = false, string coalesceKey = null)
         {
             if (batch == null || batch.Length == 0) return;
             lock (Gate)
             {
                 EnsureWorker();
+                // 连续同类事件（鼠标拖拽的逐帧绝对移动）只保留最新一帧：目标程序忙、SendInput 变慢时
+                // 旧位置没有发送价值，堆在队列里只会让指针越拖越滞后。
+                if (coalesceKey != null && _tail != null && _tail.Key == coalesceKey)
+                {
+                    _tail.Batch = batch;
+                    _tail.Done = done;
+                    _tail.DelayMs = delayMs;
+                    Posted++;
+                    Monitor.Pulse(Gate);
+                    return;
+                }
                 // critical 批次（如模拟按住左键的按下/抬起）即使队列接近上限也不能丢：
                 // 丢了「抬起」会把左键永久卡在按下状态。
                 if (Queue.Count >= 128 && !critical) { Dropped++; }
-                else Queue.Enqueue(new Item { Batch = batch, Done = done, DelayMs = delayMs });
+                else
+                {
+                    var item = new Item { Batch = batch, Done = done, DelayMs = delayMs, Key = coalesceKey };
+                    Queue.Enqueue(item);
+                    _tail = item;
+                }
                 Posted++;
                 Monitor.Pulse(Gate);
             }
@@ -69,6 +87,7 @@ namespace EdgePad
                     while (_run && Queue.Count == 0) Monitor.Wait(Gate, 250);
                     if (!_run) return;
                     item = Queue.Dequeue();
+                    if (ReferenceEquals(item, _tail)) _tail = null;
                 }
 
                 sw.Restart();

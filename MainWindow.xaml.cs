@@ -407,6 +407,20 @@ namespace EdgePad
             });
         }
 
+        private void OnBackgroundRescanDone()
+        {
+            int before = _source.DeviceCount;
+            double ms = _source.ApplyPendingScan();
+            if (ms >= 8) LogTrace("设备重扫（后台）耗时 " + ms.ToString("0.0") + "ms");
+            if (_source.DeviceCount != before || _source.DeviceCount > 0)
+                UpdateDeviceStatus(_source.DeviceCount > 0, _source.DeviceLabel + "，坐标范围 " + _source.MaxX + " × " + _source.MaxY);
+            if (_source.DeviceCount != before)
+            {
+                if (_source.DeviceCount == 0) ApplyBattery(null);
+                else PollBatteryAsync();
+            }
+        }
+
         private void ApplyBattery(BatteryInfo info)
         {
             _battery = info;
@@ -483,17 +497,24 @@ namespace EdgePad
 
             if (msg == 0x00FF)
             {
-                long t0 = Stopwatch.GetTimestamp();
-                bool isKeyboard;
-                int frames = _source.ReadReports(l, _onTouchpadFrame, out isKeyboard);
-                if (frames > 0)
+                // 打上忙标记：界面卡顿探针就能区分「卡在触控报文/手势处理」还是别的消息处理
+                string prevBusy = UiPing.Busy;
+                UiPing.Enter("触控报文处理");
+                try
                 {
-                    OnReportTiming(t0);      // 解析 + 手势处理的整段耗时（注入已挪到后台线程）
+                    long t0 = Stopwatch.GetTimestamp();
+                    bool isKeyboard;
+                    int frames = _source.ReadReports(l, _onTouchpadFrame, out isKeyboard);
+                    if (frames > 0)
+                    {
+                        OnReportTiming(t0);      // 解析 + 手势处理的整段耗时（注入已挪到后台线程）
+                    }
+                    else if (isKeyboard)
+                    {
+                        _engine.NotifyKeystroke();
+                    }
                 }
-                else if (isKeyboard)
-                {
-                    _engine.NotifyKeystroke();
-                }
+                finally { UiPing.Busy = prevBusy; }
                 handled = true;
             }
             return IntPtr.Zero;
@@ -568,25 +589,16 @@ namespace EdgePad
                 Pad.InvalidateVisual();
             }
 
-            // 设备可能被重新枚举：长时间没有报文时重新扫描一次
-            if (nowMs - _lastRescanMs > 3000 && nowMs - _lastReportMs > 2000)
+            // 设备可能被重新枚举：长时间没有报文时后台重扫一次。
+            // 枚举 HID + CreateFile 同步跑要 12~43ms，原先放在界面线程上每几秒就卡一下（还会拖慢鼠标钩子/重绘），
+            // 现在整个扫描在后台线程完成，界面线程只做毫秒级的登记。没有设备时扫得勤一些（3s），已有设备 8s 一次。
+            if (nowMs - _lastRescanMs > (_source.DeviceCount == 0 ? 3000 : 8000) && nowMs - _lastReportMs > 2000)
             {
                 _lastRescanMs = nowMs;
-                int before = _source.DeviceCount;
-                long r0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                string prevBusy = UiPing.Busy;
-                UiPing.Enter("设备重扫（枚举 HID）");
-                try { _source.Rescan(); }
-                finally { UiPing.Busy = prevBusy; }
-                double rms = (System.Diagnostics.Stopwatch.GetTimestamp() - r0) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
-                if (rms >= 4) LogTrace("设备重扫耗时 " + rms.ToString("0.0") + "ms");
-                if (_source.DeviceCount != before || _source.DeviceCount > 0)
-                    UpdateDeviceStatus(_source.DeviceCount > 0, _source.DeviceLabel + "，坐标范围 " + _source.MaxX + " × " + _source.MaxY);
-                if (_source.DeviceCount != before)
+                _source.StartBackgroundRescan(() =>
                 {
-                    if (_source.DeviceCount == 0) ApplyBattery(null);
-                    else PollBatteryAsync();
-                }
+                    try { Dispatcher.BeginInvoke(new Action(OnBackgroundRescanDone)); } catch { }
+                });
             }
 
             // 每 250ms 检测一次前台窗口（程序/最大化/全屏），驱动多情景方案自动切换与视频模式自动联动

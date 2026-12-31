@@ -66,6 +66,72 @@ namespace EdgePad
 
         private static readonly LinearGradientBrush PadFill = CreatePadFill();
 
+        // 轨迹渐变笔按档位缓存：原来每段轨迹每帧 new SolidColorBrush + Pen（活动时 30fps × 几十段），
+        // 白烧 GC 也拖慢界面线程。
+        private static readonly Pen[] TrailPens = CreateTrailPens();
+
+        private static Pen[] CreateTrailPens()
+        {
+            const int n = 32;
+            var arr = new Pen[n];
+            for (int i = 0; i < n; i++)
+            {
+                double t = (double)i / (n - 1);
+                byte a = (byte)(20 + t * 170);
+                var br = new SolidColorBrush(Color.FromArgb(a, 0x34, 0xD3, 0x99));
+                br.Freeze();
+                var pen = new Pen(br, 1.4 + t * 1.4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                pen.Freeze();
+                arr[i] = pen;
+            }
+            return arr;
+        }
+
+        // 文本布局缓存：顶/底边缘、触点等固定标签每帧都会重建 FormattedText（每次都要做字形排版）。
+        private struct TextKey : IEquatable<TextKey>
+        {
+            public string Text;
+            public double Size;
+            public Brush Brush;
+            public double Dpi;
+
+            public bool Equals(TextKey o)
+            {
+                return Size == o.Size && Dpi == o.Dpi && ReferenceEquals(Brush, o.Brush)
+                    && string.Equals(Text, o.Text, StringComparison.Ordinal);
+            }
+
+            public override bool Equals(object obj) { return obj is TextKey && Equals((TextKey)obj); }
+
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    int h = Text != null ? Text.GetHashCode() : 0;
+                    h = h * 397 ^ Size.GetHashCode();
+                    h = h * 397 ^ (Brush != null ? Brush.GetHashCode() : 0);
+                    h = h * 397 ^ Dpi.GetHashCode();
+                    return h;
+                }
+            }
+        }
+
+        private static readonly Typeface UiTypeface = new Typeface("Segoe UI");
+        private static readonly Dictionary<TextKey, FormattedText> TextCache = new Dictionary<TextKey, FormattedText>();
+
+        private FormattedText GetText(string text, double size, Brush brush)
+        {
+            double dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+            var key = new TextKey { Text = text ?? "", Size = size, Brush = brush, Dpi = dpi };
+            FormattedText ft;
+            if (TextCache.TryGetValue(key, out ft)) return ft;
+            if (TextCache.Count > 256) TextCache.Clear();
+            ft = new FormattedText(key.Text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+                UiTypeface, size, brush, dpi);
+            TextCache[key] = ft;
+            return ft;
+        }
+
         private static LinearGradientBrush CreatePadFill()
         {
             var g = new LinearGradientBrush(
@@ -284,10 +350,10 @@ namespace EdgePad
                     for (int i = 1; i < cnt; i++)
                     {
                         double t = (double)i / cnt;
-                        byte a = (byte)(20 + t * 170);
-                        var segBrush = new SolidColorBrush(Color.FromArgb(a, 0x34, 0xD3, 0x99));
-                        var segPen = new Pen(segBrush, 1.4 + t * 1.4) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-                        dc.DrawLine(segPen, pts[i - 1].P, pts[i].P);
+                        int slot = (int)(t * (TrailPens.Length - 1) + 0.5);
+                        if (slot < 0) slot = 0;
+                        else if (slot >= TrailPens.Length) slot = TrailPens.Length - 1;
+                        dc.DrawLine(TrailPens[slot], pts[i - 1].P, pts[i].P);
                     }
                 }
             }
@@ -385,8 +451,7 @@ namespace EdgePad
 
         private void DrawBadge(DrawingContext dc, string text, Point center)
         {
-            var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"), 11, BadgeText, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            var ft = GetText(text, 11, BadgeText);
             double bw = ft.Width + 14;
             double bh = ft.Height + 6;
             var rect = new Rect(center.X - bw / 2, center.Y - bh / 2, bw, bh);
@@ -396,15 +461,13 @@ namespace EdgePad
 
         private void DrawLabel(DrawingContext dc, string text, Point p, double size = 11, Brush brush = null)
         {
-            var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"), size, brush ?? LabelBrush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            var ft = GetText(text, size, brush ?? LabelBrush);
             dc.DrawText(ft, p);
         }
 
         private void DrawCenteredLabel(DrawingContext dc, string text, Point center, double size, Brush brush)
         {
-            var ft = new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-                new Typeface("Segoe UI"), size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            var ft = GetText(text, size, brush);
             dc.DrawText(ft, new Point(center.X - ft.Width / 2, center.Y - ft.Height / 2));
         }
 

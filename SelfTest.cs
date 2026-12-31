@@ -1383,6 +1383,30 @@ namespace EdgePad
             }, "窗口=(" + follow3Target.WinX + "," + follow3Target.WinY + ") 指针=("
                + follow3Target.LastCursorX + "," + follow3Target.LastCursorY + ")");
 
+            // CC2b 窗口移动在后台应用时：指针按“目标位置”跟手，不等实际矩形追上；松手前等待落地再判吸附
+            var asyncDragTarget = new FakeTarget { DeferMove = true };
+            CheckBool(sb, "后台移动窗口时指针按目标位置跟随并等待落地", () =>
+            {
+                long ta = 1000;
+                Play(e =>
+                {
+                    e.Target = asyncDragTarget;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); ta += 80;
+                    Feed(e, 3, 900, 600); ta += 10;
+                    Feed(e, 3, 1080, 600); ta += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => ta);
+                return asyncDragTarget.Moves >= 1
+                    && asyncDragTarget.LastX == 200 && asyncDragTarget.LastY == 100
+                    && asyncDragTarget.Flushes >= 1
+                    && asyncDragTarget.WinX == 200 && asyncDragTarget.WinY == 100
+                    && asyncDragTarget.MaxCursorX == 400
+                    && asyncDragTarget.LastCursorX == 400 && asyncDragTarget.LastCursorY == 300;
+            }, "移动=(" + asyncDragTarget.LastX + "," + asyncDragTarget.LastY + ") 落地=("
+               + asyncDragTarget.WinX + "," + asyncDragTarget.WinY + ") 等待=" + asyncDragTarget.Flushes
+               + " 指针峰值x=" + asyncDragTarget.MaxCursorX);
+
             // CC3 边缘滑动不移动指针（与拖动窗口的跟随互不影响）
             var edgeCursorTarget = new FakeTarget();
             var edgeFired = Play(e =>
@@ -4337,6 +4361,23 @@ namespace EdgePad
                     && Math.Abs(heavyJumpBig - 60) < 0.01;
             }, "重内容窗口识别或节流周期计算不正确");
 
+            CheckBool(sb, "拖动移动节流（轻量/重内容/自适应）", () =>
+            {
+                double lightFast = WindowResizePacing.MovePeriodMs(false, 0, 0);
+                double lightSlow = WindowResizePacing.MovePeriodMs(false, 30, 0);
+                double lightCap = WindowResizePacing.MovePeriodMs(false, 200, 0);
+                double heavyFast = WindowResizePacing.MovePeriodMs(true, 0, 0);
+                double heavyBigJump = WindowResizePacing.MovePeriodMs(true, 0, 400);
+                double heavyHugeJump = WindowResizePacing.MovePeriodMs(true, 0, 5000);
+                return Math.Abs(lightFast - 4) < 0.01
+                    && Math.Abs(lightSlow - 34.5) < 0.01
+                    && Math.Abs(lightCap - 40) < 0.01
+                    && Math.Abs(heavyFast - 14) < 0.01
+                    && heavyBigJump > 14 && heavyBigJump < 20.01
+                    && Math.Abs(heavyHugeJump - 20) < 0.01
+                    && heavyFast > lightFast;
+            }, "移动节流周期计算不正确");
+
             CheckBool(sb, "不同提示音峰值响度已统一（避免忽大忽小）", () =>
             {
                 Func<byte[], int> peak = w =>
@@ -4406,13 +4447,18 @@ namespace EdgePad
                 return true;
             }
 
+            // DeferMove：模拟真实目标——Move 只是登记目标位置，FlushPlacement 时才真正落地
+            public bool DeferMove;
+            private int _pendX, _pendY;
+            private bool _hasPend;
+
             public void Move(IntPtr hwnd, int x, int y)
             {
                 Moves++;
                 LastX = x;
                 LastY = y;
-                WinX = x;
-                WinY = y;
+                if (DeferMove) { _pendX = x; _pendY = y; _hasPend = true; }
+                else { WinX = x; WinY = y; }
             }
 
             public SnapZone PendingZone = SnapZone.None;
@@ -4424,6 +4470,7 @@ namespace EdgePad
             public int CursorX0 = 300, CursorY0 = 300;
             public int SetCursorCalls;
             public int LastCursorX = -1, LastCursorY = -1;
+            public int MaxCursorX = -1;
             public int MouseDowns, MouseUps, MouseMoves;
             public int MiddleMouseDowns, MiddleMouseUps;
             public int LastMouseX = -1, LastMouseY = -1;
@@ -4463,7 +4510,11 @@ namespace EdgePad
                 return true;
             }
 
-            public void SetCursor(int x, int y) { SetCursorCalls++; LastCursorX = x; LastCursorY = y; }
+            public void SetCursor(int x, int y)
+            {
+                SetCursorCalls++; LastCursorX = x; LastCursorY = y;
+                if (x > MaxCursorX) MaxCursorX = x;
+            }
 
             public void MouseDown() { MouseDowns++; }
             public void MouseMoveTo(int x, int y) { MouseMoves++; LastMouseX = x; LastMouseY = y; }
@@ -4487,6 +4538,17 @@ namespace EdgePad
             {
                 SetRects++;
                 WinX = x; WinY = y; WinW = width; WinH = height;
+            }
+
+            public int Flushes;
+            public void FlushPlacement(IntPtr hwnd)
+            {
+                Flushes++;
+                if (_hasPend)
+                {
+                    WinX = _pendX; WinY = _pendY;
+                    _hasPend = false;
+                }
             }
 
             public SnapZone EvaluateSnap(IntPtr hwnd) { return PendingZone; }

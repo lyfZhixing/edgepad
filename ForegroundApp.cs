@@ -68,6 +68,37 @@ namespace EdgePad
                 isFullscreen = true;
         }
 
+        // 前台轮询每 250ms 一次；同一窗口反复 Process.GetProcessById 会不停开进程句柄
+        // （装了安全软件时还可能被逐个拦截，拖慢界面线程）。按 PID 缓存 2 秒。
+        private static readonly object ProcNameGate = new object();
+        private static uint _procNamePid;
+        private static string _procNameValue = "";
+        private static long _procNameAtMs;
+
+        private static string GetProcessNameByPid(uint pid)
+        {
+            long now = Environment.TickCount64;
+            lock (ProcNameGate)
+            {
+                if (_procNamePid == pid && _procNameValue.Length > 0 && now - _procNameAtMs < 2000)
+                    return _procNameValue;
+            }
+            string raw = "";
+            try
+            {
+                using (var proc = Process.GetProcessById((int)pid))
+                    raw = proc.ProcessName ?? "";
+            }
+            catch { }
+            lock (ProcNameGate)
+            {
+                _procNamePid = pid;
+                _procNameValue = raw;
+                _procNameAtMs = now;
+            }
+            return raw;
+        }
+
         /// <summary>读取当前前台窗口的进程、标题、最大化与全屏状态。</summary>
         public static ForegroundWindowState GetForegroundWindowState()
         {
@@ -96,16 +127,7 @@ namespace EdgePad
                     return st;
                 }
 
-                string rawProc = "";
-                if (pid != 0)
-                {
-                    try
-                    {
-                        using (var proc = Process.GetProcessById((int)pid))
-                            rawProc = proc.ProcessName ?? "";
-                    }
-                    catch { }
-                }
+                string rawProc = pid != 0 ? GetProcessNameByPid(pid) : "";
 
                 st.Title = ReadWindowText(hwnd);
                 st.ProcessName = ResolveEffectiveProcess(rawProc, st.Title);
@@ -315,8 +337,7 @@ namespace EdgePad
                 uint pid;
                 Native.GetWindowThreadProcessId(hwnd, out pid);
                 if (pid == 0) return "";
-                using (var proc = Process.GetProcessById((int)pid))
-                    return NormalizeProc(proc.ProcessName);
+                return NormalizeProc(GetProcessNameByPid(pid));
             }
             catch { return ""; }
         }

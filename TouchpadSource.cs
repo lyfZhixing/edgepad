@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 namespace EdgePad
@@ -203,6 +206,7 @@ namespace EdgePad
             public ushort ScanTimeLc;
             public bool SawConfidence;
             public bool HybridLogged;
+            public int ReportLen;
             public readonly ContactFrameAssembler Assembler = new ContactFrameAssembler();
         }
 
@@ -256,66 +260,157 @@ namespace EdgePad
             return true;
         }
 
-        /// <summary>重新枚举 HID 设备，补上新出现/重连的精准触摸板。可反复调用。</summary>
+        /// <summary>重新枚举 HID 设备，补上新出现/重连的精准触摸板。可反复调用（同步版，仅用于启动初始化/未知设备兜底）。</summary>
         public void Rescan()
         {
             _pathCache.Clear();
             _externalMouseCache.Clear();
-            int maxX = 0, maxY = 0;
-            var names = new List<string>();
-
             foreach (var path in Native.EnumHidPaths())
             {
                 if (_devs.ContainsKey(path)) continue;
-                var h = Native.CreateFileW(path, 0, 0x1 | 0x2, IntPtr.Zero, 3, 0, IntPtr.Zero);
-                if (h.IsInvalid) continue;
+                var dev = TryOpenTouchpad(path);
+                if (dev != null) ApplyNewDevice(dev);
+            }
+            RecomputeSummary();
+        }
 
-                IntPtr pp = IntPtr.Zero;
-                if (!Native.HidD_GetPreparsedData(h, out pp)) { h.Dispose(); continue; }
+        // 后台重扫状态：0=空闲 1=扫描中（含等待界面线程应用结果）
+        private int _scanBusy;
+        private readonly object _scanGate = new object();
+        private List<Dev> _pendingScanDevs;
+        private double _pendingScanMs;
 
-                Native.HIDP_CAPS caps;
-                if (Native.HidP_GetCaps(pp, out caps) != Native.HIDP_STATUS_SUCCESS)
-                {
-                    Native.HidD_FreePreparsedData(pp);
-                    h.Dispose();
-                    continue;
-                }
+        /// <summary>
+        /// 打开一条 HID 路径并判定是否为精准触摸板；是则返回带预解析数据的 Dev，否则释放资源返回 null。
+        /// 纯静态：不读写实例状态，可安全在后台线程执行（枚举 HID + CreateFile 是重扫的主要耗时）。
+        /// </summary>
+        private static Dev TryOpenTouchpad(string path)
+        {
+            var h = Native.CreateFileW(path, 0, 0x1 | 0x2, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h.IsInvalid) return null;
+
+            IntPtr pp = IntPtr.Zero;
+            if (!Native.HidD_GetPreparsedData(h, out pp)) { h.Dispose(); return null; }
+
+            Native.HIDP_CAPS caps;
+            if (Native.HidP_GetCaps(pp, out caps) != Native.HIDP_STATUS_SUCCESS)
+            {
+                Native.HidD_FreePreparsedData(pp);
                 h.Dispose();
+                return null;
+            }
+            h.Dispose();
 
-                // 只要求是“精准触摸板”集合，不再假设 5 指/30 字节
-                bool full = caps.UsagePage == 0x0D && caps.Usage == 0x05
-                            && caps.InputReportByteLength >= 8
-                            && caps.NumberInputValueCaps >= 3;
-                if (!full)
-                {
-                    Native.HidD_FreePreparsedData(pp);
-                    continue;
-                }
-
-                var dev = new Dev { Path = path, Pp = pp };
-                ReadRanges(pp, caps, dev);
-                _devs[path] = dev;
-                string vp = ExtractVidPid(path);
-                if (!string.IsNullOrEmpty(vp)) _touchpadVidPids.Add(vp);
-
-                if (DeviceLog != null)
-                    DeviceLog("新增触摸板 " + ShortPath(path) + " 量程 " + dev.MaxX + "×" + dev.MaxY
-                              + " 槽位=" + FormatSlots(dev.Slots)
-                              + " 报长=" + caps.InputReportByteLength);
+            // 只要求是“精准触摸板”集合，不再假设 5 指/30 字节
+            bool full = caps.UsagePage == 0x0D && caps.Usage == 0x05
+                        && caps.InputReportByteLength >= 8
+                        && caps.NumberInputValueCaps >= 3;
+            if (!full)
+            {
+                Native.HidD_FreePreparsedData(pp);
+                return null;
             }
 
+            var dev = new Dev { Path = path, Pp = pp, ReportLen = caps.InputReportByteLength };
+            ReadRanges(pp, caps, dev);
+            return dev;
+        }
+
+        /// <summary>把新发现的设备登记进实例字典并发出日志（必须在界面线程调用）。</summary>
+        private void ApplyNewDevice(Dev dev)
+        {
+            _devs[dev.Path] = dev;
+            string vp = ExtractVidPid(dev.Path);
+            if (!string.IsNullOrEmpty(vp)) _touchpadVidPids.Add(vp);
+
+            var log = DeviceLog;
+            if (log != null)
+                log("新增触摸板 " + ShortPath(dev.Path) + " 量程 " + dev.MaxX + "×" + dev.MaxY
+                    + " 槽位=" + FormatSlots(dev.Slots)
+                    + " 报长=" + dev.ReportLen);
+        }
+
+        private void RecomputeSummary()
+        {
+            int maxX = 0, maxY = 0;
             foreach (var kv in _devs)
             {
                 if (kv.Value.MaxX > maxX) maxX = kv.Value.MaxX;
                 if (kv.Value.MaxY > maxY) maxY = kv.Value.MaxY;
             }
-
             if (_devs.Count > 0)
             {
                 MaxX = maxX > 0 ? maxX : 1800;
                 MaxY = maxY > 0 ? maxY : 1275;
             }
             DeviceLabel = _devs.Count + " 个精准触摸板集合";
+        }
+
+        /// <summary>
+        /// 后台重扫 HID（不阻塞界面线程）：枚举 HID 路径、CreateFile 与预解析全部在线程池完成
+        /// （同步重扫实测 12~43ms，放在界面线程上每 3 秒就会卡一下界面）。
+        /// 完成后回调 onCompleted（在线程池线程上触发），调用方负责切回界面线程调用 <see cref="ApplyPendingScan"/>。
+        /// 上一次后台扫描尚未结束时返回 false。
+        /// </summary>
+        public bool StartBackgroundRescan(Action onCompleted)
+        {
+            if (Interlocked.CompareExchange(ref _scanBusy, 1, 0) != 0) return false;
+
+            // 快照已有路径（调用方在界面线程），后台只读这份副本，不碰实例字典
+            var existing = new HashSet<string>(_devs.Keys, StringComparer.OrdinalIgnoreCase);
+            Task.Run(() =>
+            {
+                var found = new List<Dev>();
+                long t0 = Stopwatch.GetTimestamp();
+                try
+                {
+                    foreach (var path in Native.EnumHidPaths())
+                    {
+                        if (existing.Contains(path)) continue;
+                        var dev = TryOpenTouchpad(path);
+                        if (dev != null) found.Add(dev);
+                    }
+                }
+                catch { }
+                double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                lock (_scanGate)
+                {
+                    _pendingScanDevs = found;
+                    _pendingScanMs = ms;
+                }
+                try { if (onCompleted != null) onCompleted(); } catch { }
+            });
+            return true;
+        }
+
+        /// <summary>在界面线程应用后台重扫结果，返回本次后台扫描耗时（毫秒）。</summary>
+        public double ApplyPendingScan()
+        {
+            List<Dev> found;
+            double ms;
+            lock (_scanGate)
+            {
+                found = _pendingScanDevs;
+                ms = _pendingScanMs;
+                _pendingScanDevs = null;
+            }
+            _pathCache.Clear();
+            _externalMouseCache.Clear();
+            if (found != null)
+            {
+                foreach (var dev in found)
+                {
+                    if (_devs.ContainsKey(dev.Path))
+                    {
+                        Native.HidD_FreePreparsedData(dev.Pp);   // 期间已被同步重扫登记过，释放重复打开的预解析数据
+                        continue;
+                    }
+                    ApplyNewDevice(dev);
+                }
+            }
+            RecomputeSummary();
+            Interlocked.Exchange(ref _scanBusy, 0);
+            return ms;
         }
 
         private static string FormatSlots(FingerSlot[] slots)

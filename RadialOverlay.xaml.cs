@@ -65,6 +65,9 @@ namespace EdgePad
         private int _flashSector = -1;
         private int _flashSub = -1;
         private bool _positioned;
+        // 外环二级弧上次重建时的输入状态：状态没变就不重复 Clear + new Path/TextBlock
+        private ResolvedRadialMenu _subMenu;
+        private int _subExpandSector = -2, _subHoverSector = -2, _subHoverSub = -2, _subFlashSector = -2, _subFlashSub = -2;
 
         private static Brush Freeze(SolidColorBrush b) { b.Freeze(); return b; }
 
@@ -184,6 +187,12 @@ namespace EdgePad
             }
         }
 
+        internal void ResetSubCache()
+        {
+            _subMenu = null;
+            _subExpandSector = -2;
+        }
+
         public void RenderState(RadialVisualState st)
         {
             if (st == null || st.Menu == null) return;
@@ -274,8 +283,23 @@ namespace EdgePad
             }
 
             // 3. 外环二级弧（仅展开当前悬停扇区的子项）
-            SubLayer.Children.Clear();
+            //    每帧重建 Path/PathGeometry/TextBlock 会在 125Hz 输入下产生大量 WPF 对象与布局开销，
+            //    只有“展开扇区 / 悬停项 / 闪烁项 / 菜单”变化时才重建。
             int expandSector = st.HoverSector >= 0 ? st.HoverSector : (_flashSub >= 0 ? _flashSector : -1);
+            bool sameSub = ReferenceEquals(_subMenu, st.Menu)
+                && _subExpandSector == expandSector
+                && _subHoverSector == st.HoverSector
+                && _subHoverSub == st.HoverSub
+                && _subFlashSector == _flashSector
+                && _subFlashSub == _flashSub;
+            if (sameSub) goto afterSub;
+            _subMenu = st.Menu;
+            _subExpandSector = expandSector;
+            _subHoverSector = st.HoverSector;
+            _subHoverSub = st.HoverSub;
+            _subFlashSector = _flashSector;
+            _subFlashSub = _flashSub;
+            SubLayer.Children.Clear();
             if (expandSector >= 0 && expandSector < st.Menu.Sectors.Length)
             {
                 var sec = st.Menu.Sectors[expandSector];
@@ -329,6 +353,8 @@ namespace EdgePad
                     }
                 }
             }
+
+            afterSub:
 
             // 4. 径向引导线与指针光点
             if (st.SelectorDown)
@@ -390,43 +416,65 @@ namespace EdgePad
             return geom;
         }
 
+        // 状态合并：触控板 125Hz 上报，每帧都投递一次界面更新会让界面线程持续排队重绘、越积越卡；
+        // 这里只保留最新一份状态，界面线程处理后再渲染（中间帧自然合并）。
+        private static RadialVisualState _pendingState;
+        private static bool _pendingPreview;
+        private static int _pendingQueued;
+
         public static void Update(RadialVisualState st, bool isPreview = false)
         {
+            _pendingState = st;
+            _pendingPreview = isPreview;
+            if (System.Threading.Interlocked.Exchange(ref _pendingQueued, 1) != 0) return;
             var app = Application.Current;
-            if (app == null) return;
-            app.Dispatcher.BeginInvoke(new Action(() =>
+            if (app == null) { System.Threading.Interlocked.Exchange(ref _pendingQueued, 0); return; }
+            try
             {
-                if (st == null || !st.Active)
-                {
-                    HideInternal();
-                    return;
-                }
+                app.Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(FlushPendingState));
+            }
+            catch
+            {
+                System.Threading.Interlocked.Exchange(ref _pendingQueued, 0);
+            }
+        }
 
-                if (_instance == null)
-                {
-                    _instance = new RadialOverlay();
-                    _instance.Show();
-                    _instance.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 0.96, TimeSpan.FromMilliseconds(95)));
-                }
-                else if (!_instance.IsVisible)
-                {
-                    _instance._positioned = false;
-                    _instance.Show();
-                    _instance.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 0.96, TimeSpan.FromMilliseconds(95)));
-                }
+        private static void FlushPendingState()
+        {
+            System.Threading.Interlocked.Exchange(ref _pendingQueued, 0);
+            var st = _pendingState;
+            bool isPreview = _pendingPreview;
 
-                _instance.RenderState(st);
+            if (st == null || !st.Active)
+            {
+                HideInternal();
+                return;
+            }
 
-                if (isPreview)
-                {
-                    _instance._previewTimer.Stop();
-                    _instance._previewTimer.Start();
-                }
-                else
-                {
-                    _instance._previewTimer.Stop();
-                }
-            }));
+            if (_instance == null)
+            {
+                _instance = new RadialOverlay();
+                _instance.Show();
+                _instance.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 0.96, TimeSpan.FromMilliseconds(95)));
+            }
+            else if (!_instance.IsVisible)
+            {
+                _instance._positioned = false;
+                _instance.Show();
+                _instance.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 0.96, TimeSpan.FromMilliseconds(95)));
+            }
+
+            _instance.RenderState(st);
+
+            if (isPreview)
+            {
+                _instance._previewTimer.Stop();
+                _instance._previewTimer.Start();
+            }
+            else
+            {
+                _instance._previewTimer.Stop();
+            }
         }
 
         public static void HideOverlay()
@@ -444,6 +492,7 @@ namespace EdgePad
                 _instance._flashTimer.Stop();
                 _instance._previewTimer.Stop();
                 _instance._positioned = false;
+                _instance.ResetSubCache();
                 _instance.Hide();
                 _instance.Opacity = 0;
             }
