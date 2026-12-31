@@ -648,6 +648,67 @@ namespace EdgePad
         }
     }
 
+    /// <summary>
+    /// 「最大化⇄最小化」的状态判定（纯函数，便于自检）。
+    /// 不能只看 IsZoomed：最大化窗口被还原后如果面积仍接近铺满、或窗口用了自绘最大化/无边框全屏，
+    /// IsZoomed 都是 false，按旧逻辑会把“看起来最大化的窗口”直接最小化，用户看到的就是
+    /// “从最大化直接变成最小化”。这里把“铺满工作区”的窗口也按最大化处理，优先还原。
+    /// </summary>
+    public static class WindowCycleMath
+    {
+        public enum CycleAction { Restore, Minimize }
+
+        // 窗口覆盖工作区宽/高的比例达到该值且四边贴住工作区，视为“最大化样”（含阴影外扩容差）
+        public const double CoverRatio = 0.96;
+
+        public static bool CoversWorkArea(int winL, int winT, int winR, int winB,
+            int workL, int workT, int workR, int workB)
+        {
+            int ww = workR - workL, wh = workB - workT;
+            int w = winR - winL, h = winB - winT;
+            if (ww <= 0 || wh <= 0 || w <= 0 || h <= 0) return false;
+            int tolX = Math.Max(12, ww / 50);   // 2% 且至少 12px：容纳最大化窗口阴影外扩，半屏/四分之一屏不会被误判
+            int tolY = Math.Max(12, wh / 50);
+            bool left = winL <= workL + tolX;
+            bool right = winR >= workR - tolX;
+            bool top = winT <= workT + tolY;
+            bool bottom = winB >= workB - tolY;
+            return left && right && top && bottom && w >= ww * CoverRatio && h >= wh * CoverRatio;
+        }
+
+        /// <summary>
+        /// 决策：最小化中的窗口 → 还原；最大化 / 铺满工作区 / 刚请求过最大化尚未落地 → 还原；其余 → 最小化。
+        /// </summary>
+        public static CycleAction Decide(bool isIconic, bool isZoomed, bool coversWorkArea, bool maximizedPending)
+        {
+            if (isIconic) return CycleAction.Restore;
+            if (isZoomed || coversWorkArea || maximizedPending) return CycleAction.Restore;
+            return CycleAction.Minimize;
+        }
+
+        /// <summary>把“非最大化却铺满工作区”的窗口还原成居中的窗口化矩形（工作区的 ratio 比例，最小 640×400，不超过工作区）。</summary>
+        public static void CenteredWindowRect(int workL, int workT, int workR, int workB,
+            out int x, out int y, out int w, out int h, double ratio = 0.72)
+        {
+            int ww = workR - workL, wh = workB - workT;
+            if (ww <= 0 || wh <= 0)
+            {
+                x = workL; y = workT;
+                w = Math.Max(1, ww); h = Math.Max(1, wh);
+                return;
+            }
+            if (ratio < 0.2) ratio = 0.2; else if (ratio > 0.95) ratio = 0.95;
+            w = (int)Math.Round(ww * ratio);
+            h = (int)Math.Round(wh * ratio);
+            if (w < 640) w = Math.Min(ww, 640);
+            if (h < 400) h = Math.Min(wh, 400);
+            if (w > ww) w = ww;
+            if (h > wh) h = wh;
+            x = workL + (ww - w) / 2;
+            y = workT + (wh - h) / 2;
+        }
+    }
+
     public sealed class SystemWindowTarget : IWindowTarget
     {
         private const uint GA_ROOT = 2;
@@ -693,6 +754,14 @@ namespace EdgePad
         private Thread _syncThread;
         private IntPtr _syncHwnd;
         private long _syncStartTs;
+        // 「最大化⇄最小化」状态记忆：连击防抖 + 刚请求过最大化但状态尚未落地时的意图判定
+        private readonly object _cycleGate = new object();
+        private IntPtr _lastCycleHwnd;
+        private long _lastCycleTs;
+        private IntPtr _maxCmdHwnd;
+        private long _maxCmdTs;
+        private const double CycleRepeatGuardMs = 500;
+        private const double MaximizePendingMs = 1500;
 
         public int ScreenWidth { get { return Native.GetSystemMetrics(0); } }
         public int ScreenHeight { get { return Native.GetSystemMetrics(1); } }
@@ -834,16 +903,108 @@ namespace EdgePad
         public bool CycleWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return false;
+
+            long now = Stopwatch.GetTimestamp();
+            bool iconic = Native.IsIconic(hwnd);
+            bool zoomed = Native.IsZoomed(hwnd);
+
+            // 非最大化但外框铺满工作区（自绘最大化 / 无边框全屏 / 还原后仍近乎满屏）
+            bool covers = false;
+            Native.RECT wr, wa;
+            if (!iconic && !zoomed
+                && Native.GetWindowRect(hwnd, out wr) && WorkArea(hwnd, out wa))
+            {
+                covers = WindowCycleMath.CoversWorkArea(wr.Left, wr.Top, wr.Right, wr.Bottom,
+                    wa.Left, wa.Top, wa.Right, wa.Bottom);
+            }
+
+            bool maxPending;
+            double sinceLast = double.MaxValue;
+            lock (_cycleGate)
+            {
+                if (_lastCycleHwnd == hwnd && _lastCycleTs != 0)
+                    sinceLast = ElapsedMs(_lastCycleTs, now);
+                maxPending = _maxCmdHwnd == hwnd && _maxCmdTs != 0
+                    && ElapsedMs(_maxCmdTs, now) < MaximizePendingMs;
+            }
+
+            // 同一窗口极短时间内连续触发：异步切换还没落地时再按旧状态切一次会把“还原”误判成“最小化”
+            if (sinceLast < CycleRepeatGuardMs)
+            {
+                Log.Write("最大化切换 窗口=" + TitleOf(hwnd) + " 忽略连击（间隔 "
+                    + sinceLast.ToString("0") + "ms）");
+                return true;
+            }
+
+            var act = WindowCycleMath.Decide(iconic, zoomed, covers, maxPending && !zoomed);
+            string stateText = iconic ? "最小化中" : zoomed ? "最大化" : covers ? "铺满工作区(非最大化)" : "窗口化";
+            lock (_cycleGate)
+            {
+                _lastCycleHwnd = hwnd;
+                _lastCycleTs = now;
+                if (act == WindowCycleMath.CycleAction.Restore) { _maxCmdHwnd = IntPtr.Zero; _maxCmdTs = 0; }
+            }
+
             // 跨进程调用必须用 ShowWindowAsync：同步 ShowWindow 会阻塞在手势线程里，
             // 且目标窗口的缩小动画/状态切换可能没走完，之后从任务视图/任务栏恢复时会出现
             // “先显示成任务栏小缩略图再放大”的突兀过渡。异步投递让目标窗口按原生路径完成最小化。
-            if (Native.IsZoomed(hwnd)) return Native.ShowWindowAsync(hwnd, 9);    // SW_RESTORE
-            return Native.ShowWindowAsync(hwnd, 6);                               // SW_MINIMIZE
+            if (act == WindowCycleMath.CycleAction.Restore)
+            {
+                bool ok = Native.ShowWindowAsync(hwnd, 9);    // SW_RESTORE
+                Log.Write("最大化切换 窗口=" + TitleOf(hwnd) + " 状态=" + stateText
+                    + (maxPending && !zoomed && !covers && !iconic ? "·刚请求最大化" : "") + " -> 还原");
+                // 自绘最大化 / 满屏窗口不是真正的 WS_MAXIMIZE，SW_RESTORE 不会改变尺寸：稍后检查并缩回窗口化
+                if (!iconic && !zoomed && covers) ScheduleFakeMaxRestore(hwnd);
+                return ok;
+            }
+
+            bool mok = Native.ShowWindowAsync(hwnd, 6);       // SW_MINIMIZE
+            Log.Write("最大化切换 窗口=" + TitleOf(hwnd) + " 状态=" + stateText + " -> 最小化");
+            return mok;
+        }
+
+        /// <summary>
+        /// 对“非最大化却铺满工作区”的窗口：SW_RESTORE 后稍等检查，若仍铺满就把外框缩回居中的窗口化矩形，
+        /// 避免看起来像最大化的窗口还原后毫无变化、再次触发却被判成最小化。
+        /// </summary>
+        private void ScheduleFakeMaxRestore(IntPtr hwnd)
+        {
+            try
+            {
+                var t = new Thread(() =>
+                {
+                    Thread.Sleep(220);
+                    try
+                    {
+                        if (!Native.IsWindow(hwnd) || Native.IsIconic(hwnd) || Native.IsZoomed(hwnd)) return;
+                        Native.RECT r, w;
+                        if (!Native.GetWindowRect(hwnd, out r) || !WorkArea(hwnd, out w)) return;
+                        if (!WindowCycleMath.CoversWorkArea(r.Left, r.Top, r.Right, r.Bottom,
+                                w.Left, w.Top, w.Right, w.Bottom)) return;
+                        int x, y, width, height;
+                        WindowCycleMath.CenteredWindowRect(w.Left, w.Top, w.Right, w.Bottom, out x, out y, out width, out height);
+                        Log.Write("最大化切换 窗口=" + TitleOf(hwnd) + " 非最大化满屏 → 缩回窗口化 ("
+                            + width + "×" + height + " @" + x + "," + y + ")");
+                        EnqueuePlacement(hwnd, x, y, width, height, moveOnly: false, restoreZoomed: false);
+                    }
+                    catch { }
+                }) { IsBackground = true, Name = "EdgePad.FakeMaxRestore" };
+                t.Start();
+            }
+            catch { }
         }
 
         public bool MaximizeWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return false;
+            long now = Stopwatch.GetTimestamp();
+            lock (_cycleGate)
+            {
+                _maxCmdHwnd = hwnd;
+                _maxCmdTs = now;
+                // 刚点了最大化/刚弹出菜单时，之前的连击计时作废
+                if (_lastCycleHwnd == hwnd) _lastCycleTs = 0;
+            }
             return Native.ShowWindowAsync(hwnd, 3);                               // SW_MAXIMIZE
         }
 

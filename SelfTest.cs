@@ -4378,6 +4378,31 @@ namespace EdgePad
                     && heavyFast > lightFast;
             }, "移动节流周期计算不正确");
 
+            CheckBool(sb, "最大化⇄最小化判定（满屏/最大化还原，不再误最小化）", () =>
+            {
+                // 工作区 0,0,1600,1000
+                bool maxCover = WindowCycleMath.CoversWorkArea(-8, -8, 1608, 1008, 0, 0, 1600, 1000);
+                bool fakeMax = WindowCycleMath.CoversWorkArea(0, 0, 1600, 1000, 0, 0, 1600, 1000);
+                bool halfSnap = WindowCycleMath.CoversWorkArea(0, 0, 800, 1000, 0, 0, 1600, 1000);
+                bool windowed = WindowCycleMath.CoversWorkArea(200, 150, 1200, 800, 0, 0, 1600, 1000);
+                bool nearFull = WindowCycleMath.CoversWorkArea(60, 40, 1540, 960, 0, 0, 1600, 1000); // 1480x920 = 92.5%/92%
+                bool d1 = WindowCycleMath.Decide(false, true, false, false) == WindowCycleMath.CycleAction.Restore;   // 真最大化
+                bool d2 = WindowCycleMath.Decide(false, false, true, false) == WindowCycleMath.CycleAction.Restore;   // 满屏非最大化
+                bool d3 = WindowCycleMath.Decide(true, false, false, false) == WindowCycleMath.CycleAction.Restore;   // 最小化中
+                bool d4 = WindowCycleMath.Decide(false, false, true, true) == WindowCycleMath.CycleAction.Restore;    // 刚请求最大化未落地
+                bool d5 = WindowCycleMath.Decide(false, false, false, false) == WindowCycleMath.CycleAction.Minimize; // 普通窗口才最小化
+                bool d6 = WindowCycleMath.Decide(false, false, false, true) == WindowCycleMath.CycleAction.Restore;
+                int x, y, w, h;
+                WindowCycleMath.CenteredWindowRect(0, 0, 1600, 1000, out x, out y, out w, out h);
+                bool rectOk = w == 1152 && h == 720 && x == 224 && y == 140
+                    && w < 1600 && h < 1000 && x + w <= 1600 && y + h <= 1000;
+                int x2, y2, w2, h2;
+                WindowCycleMath.CenteredWindowRect(0, 0, 800, 500, out x2, out y2, out w2, out h2); // 小屏夹取 640x400
+                bool smallOk = w2 == 640 && h2 == 400 && x2 == 80 && y2 == 50;
+                return maxCover && fakeMax && !halfSnap && !windowed && !nearFull
+                    && d1 && d2 && d3 && d4 && d5 && d6 && rectOk && smallOk;
+            }, "窗口最大化切换判定不正确");
+
             CheckBool(sb, "不同提示音峰值响度已统一（避免忽大忽小）", () =>
             {
                 Func<byte[], int> peak = w =>
