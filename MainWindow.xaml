@@ -368,6 +368,22 @@
                       <TextBlock Text="三指拖动触发后，抬起一两根手指仍可继续拖动，全部抬离才结束" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
                     </StackPanel>
                   </DockPanel>
+                  <Border Height="1" Background="#1E2132" Margin="0,0,0,12"/>
+
+                  <DockPanel Margin="0,0,0,8">
+                    <CheckBox x:Name="ChkTouchLeftHold" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"/>
+                    <StackPanel Margin="0,0,10,0">
+                      <TextBlock Text="触控板单指按住左键" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
+                      <TextBlock Text="单指在触控板中间静止片刻后自动按住鼠标左键，移动即拖拽/框选、抬手松开；快速轻点仍交给系统原生，边缘与角落手势不受影响" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <DockPanel LastChildFill="False">
+                    <TextBlock Text="单指静止" FontSize="11" Foreground="#7D829C" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <TextBox x:Name="TxtTouchLeftDelay" Width="52" Height="24" FontSize="11" Padding="0,0,4,0"
+                             HorizontalContentAlignment="Right" VerticalContentAlignment="Center"
+                             ToolTip="单指静止多久后按住鼠标左键（毫秒，120–1000）"/>
+                    <TextBlock Text="ms 后按住（120–1000ms）" FontSize="11" Foreground="#7D829C" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                  </DockPanel>
                 </StackPanel>
               </Border>
 

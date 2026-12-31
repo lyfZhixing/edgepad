@@ -265,6 +265,8 @@ namespace EdgePad
         public List<string> WindowDragBlacklistProcesses { get; set; } = WindowDragBlacklist.DefaultProcesses(); // 窗口拖动/调整进程黑名单（不含 .exe 也按程序名匹配）
         public List<string> WindowDragBlacklistClasses { get; set; } = WindowDragBlacklist.DefaultClasses(); // 窗口拖动/调整窗口类黑名单（可粘贴 AltSnap 「标题|类名」）
         public bool ThreeFingerLiftContinue { get; set; } = true; // 三指拖动触发后抬起一两根手指仍继续拖动（三指全部抬起才结束）
+        public bool TouchLeftHold { get; set; }                  // 触控板单指静止一段时间后模拟按住鼠标左键（移动即拖拽，抬手松开）
+        public int TouchLeftHoldDelayMs { get; set; } = 280;     // 单指静止多久后触发按住左键（120~1000ms）
         public bool SnapEdges { get; set; } = true;
         public string LastTab { get; set; } = "edge";
         public bool PalmGuard { get; set; } = true;
@@ -680,6 +682,8 @@ namespace EdgePad
                 s.WindowDragBlacklistProcesses ?? WindowDragBlacklist.DefaultProcesses());
             s.WindowDragBlacklistClasses = WindowDragBlacklist.NormalizeList(
                 s.WindowDragBlacklistClasses ?? WindowDragBlacklist.DefaultClasses());
+            if (s.TouchLeftHoldDelayMs <= 0) s.TouchLeftHoldDelayMs = 280;
+            s.TouchLeftHoldDelayMs = Math.Max(120, Math.Min(1000, s.TouchLeftHoldDelayMs));
 
             if (s.ProfileSavedAt == default(DateTime))
             {

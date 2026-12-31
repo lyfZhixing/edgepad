@@ -95,14 +95,17 @@ namespace EdgePad
         private static Thread _thread;
         private static int _threadId;
         private static long _suppressUntilMs;
+        private static long _suppressNativeLeftUntilMs;   // 单指静止按住左键松开后，吞掉系统补发的原生轻点点击
         private static long _freezeUntilMs;
         private static long _absTouchFreezeUntilMs;
         private static long _externalMouseUntilMs;
         private static int _swallowed;
+        private static int _nativeLeftSwallowed;
         private static long _installMs = -1;
         private static long _startAt = -1;
 
         public static int Swallowed { get { return _swallowed; } }
+        public static int NativeLeftSwallowed { get { return System.Threading.Volatile.Read(ref _nativeLeftSwallowed); } }
         public static int HookThreadId { get { return _threadId; } }
         public static bool Installed { get { return _hook != IntPtr.Zero; } }
         /// <summary>钩子装好用了多久（毫秒，-1 = 还没装完）。</summary>
@@ -187,6 +190,28 @@ namespace EdgePad
         {
             EnsureInstalled();
             Volatile.Write(ref _suppressUntilMs, Environment.TickCount64 + Math.Max(0, ms));
+        }
+
+        /// <summary>
+        /// 在随后 ms 毫秒内只吞掉「非 EdgePad 注入」的左键事件（外接实体鼠标除外）。
+        /// 用于「触控板单指静止按住左键」松开后，避免 Windows 精准触控板把这次长按仍判定为轻点、
+        /// 在抬手时再合成一次多余的点击。EdgePad 自己注入的抬起带 <see cref="ClickSound.Tag"/>，正常放行。
+        /// </summary>
+        public static void SuppressNativeTouchLeft(int ms)
+        {
+            EnsureInstalled();
+            long until = Environment.TickCount64 + Math.Max(0, ms);
+            long cur = Volatile.Read(ref _suppressNativeLeftUntilMs);
+            if (until > cur) Volatile.Write(ref _suppressNativeLeftUntilMs, until);
+        }
+
+        internal static bool ShouldSwallowNativeTouchLeft(
+            int msg, long nowMs, long untilMs, long externalMouseUntilMs, bool tagged)
+        {
+            if (tagged) return false;
+            if (nowMs <= externalMouseUntilMs) return false;
+            if (nowMs > untilMs) return false;
+            return msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK;
         }
 
         public static void Disarm() { Volatile.Write(ref _suppressUntilMs, 0L); }
@@ -300,6 +325,20 @@ namespace EdgePad
                     var info = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
                     injected = (info.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED)) != 0;
                     fromTouch = (((ulong)info.dwExtraInfo.ToInt64()) & MI_WP_SIGNATURE_MASK) == MI_WP_SIGNATURE;
+                }
+
+                long nlUntil = Volatile.Read(ref _suppressNativeLeftUntilMs);
+                if (nlUntil != 0 && now <= nlUntil && now > extUntil
+                    && (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_LBUTTONDBLCLK))
+                {
+                    var infoL = (MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(MSLLHOOKSTRUCT));
+                    bool tagged = infoL.dwExtraInfo == ClickSound.Tag;
+                    if (ShouldSwallowNativeTouchLeft(msg, now, nlUntil, extUntil, tagged))
+                    {
+                        _swallowed++;
+                        Interlocked.Increment(ref _nativeLeftSwallowed);
+                        return new IntPtr(1);
+                    }
                 }
 
                 if (ShouldSwallow(msg, now, absUntil, frzUntil, supUntil, extUntil, injected, fromTouch))

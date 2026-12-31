@@ -29,9 +29,31 @@ namespace EdgePad
         };
 
         private static int _leftHeld;
+        private static int _touchLeftHeld;
 
         /// <summary>左键是否正被“按住/松开”动作保持在按下状态。</summary>
         public static bool LeftHeld { get { return System.Threading.Volatile.Read(ref _leftHeld) != 0; } }
+
+        /// <summary>触控板单指静止模拟的“按住左键”是否处于按下状态。</summary>
+        public static bool TouchLeftHeld { get { return System.Threading.Volatile.Read(ref _touchLeftHeld) != 0; } }
+
+        /// <summary>
+        /// 触控板单指静止触发：按下左键并保持，直到显式调用 <see cref="TouchLeftUp"/>。
+        /// 与「按住/松开」动作各自记录状态，互不覆盖；注入走 critical 队列项，抬起不会被队列限流丢弃。
+        /// </summary>
+        public static bool TouchLeftDown()
+        {
+            if (LeftHeld) return false;     // 已有切换式按住，避免两套状态互相提前松开
+            if (System.Threading.Interlocked.CompareExchange(ref _touchLeftHeld, 1, 0) != 0) return true;
+            Injector.Post(new[] { Button(LEFT_DOWN, 0) }, null, 0, true);
+            return true;
+        }
+
+        public static void TouchLeftUp()
+        {
+            if (System.Threading.Interlocked.Exchange(ref _touchLeftHeld, 0) == 0) return;
+            Injector.Post(new[] { Button(LEFT_UP, 0) }, null, 0, true);
+        }
 
         public static bool IsHoldToggle(string value)
         {
@@ -103,9 +125,12 @@ namespace EdgePad
         /// <summary>释放可能残留的按住状态（关机/退出/关闭总开关时调用，避免系统里留着按下的左键）。</summary>
         public static void ReleaseHeld()
         {
-            if (!LeftHeld) return;
-            Injector.Post(new[] { Button(LEFT_UP, 0) });
-            System.Threading.Volatile.Write(ref _leftHeld, 0);
+            if (LeftHeld)
+            {
+                Injector.Post(new[] { Button(LEFT_UP, 0) });
+                System.Threading.Volatile.Write(ref _leftHeld, 0);
+            }
+            TouchLeftUp();
         }
 
         public static Native.INPUT[] BuildClick(string value)

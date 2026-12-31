@@ -371,8 +371,9 @@ namespace EdgePad
     }
 
     /// <summary>
-    /// 窗口缩放的耗时遥测（只写日志，约每 2 秒 1 行）：把“不跟手”拆成输入帧间隔、后台定位排队、SetWindowPos 调用耗时，
-    /// 便于判断延迟在触控采样、线程调度还是目标窗口本身。仅在实际缩放手势进行时产生日志。
+    /// 窗口缩放的耗时遥测（只写日志，约每 2 秒 1 行）：把“不跟手”拆成输入帧间隔、期望矩形排队/合并耗时、
+    /// 目标窗口处理耗时（同步 SetWindowPos 阻塞时长），便于判断延迟在触控采样、合并等待还是目标窗口本身。
+    /// 仅在实际缩放手势进行时产生日志。
     /// </summary>
     internal static class ResizeTelemetry
     {
@@ -381,6 +382,7 @@ namespace EdgePad
         private static readonly object Gate = new object();
         private static long _lastFrameTs, _windowStartTs, _lastLogTs, _prevFrameTs;
         private static int _frames, _calls;
+        private static bool _heavy;
         private static double _gapSum, _gapMax, _callSum, _callMax, _queueSum, _queueMax;
 
         private static double Ms(long ticks) { return ticks * 1000.0 / Stopwatch.Frequency; }
@@ -412,8 +414,10 @@ namespace EdgePad
                     line = "缩放遥测 " + durSec.ToString("0.0") + "s: 输入帧=" + _frames
                          + "(" + (_frames / durSec).ToString("0") + "fps) 帧间隔均值="
                          + Avg(_gapSum, Math.Max(0, _frames - 1)).ToString("0.0") + "ms 峰值=" + _gapMax.ToString("0.0") + "ms"
-                         + " · 定位调用=" + _calls + "次 耗时均值=" + Avg(_callSum, _calls).ToString("0.00") + "ms 峰值=" + _callMax.ToString("0.0") + "ms"
-                         + " 排队均值=" + Avg(_queueSum, _calls).ToString("0.00") + "ms 峰值=" + _queueMax.ToString("0.0") + "ms";
+                         + " · 发帧=" + _calls + "(" + (_calls / durSec).ToString("0") + "fps) 目标处理均值="
+                         + Avg(_callSum, _calls).ToString("0.0") + "ms 峰值=" + _callMax.ToString("0.0") + "ms"
+                         + " 合并等待均值=" + Avg(_queueSum, _calls).ToString("0.0") + "ms 峰值=" + _queueMax.ToString("0.0") + "ms"
+                         + " 模式=" + (_heavy ? "重内容(节流)" : "普通");
                     _windowStartTs = now; _lastLogTs = now; _prevFrameTs = 0;
                     _frames = 0; _gapSum = _gapMax = 0;
                     _calls = 0; _callSum = _callMax = _queueSum = _queueMax = 0;
@@ -422,8 +426,8 @@ namespace EdgePad
             if (line != null) Log.Write(line);
         }
 
-        /// <summary>后台缩放线程每发一次 SetWindowPos 调用一次。</summary>
-        public static void Record(long postedTs, long callStartTs, long callEndTs)
+        /// <summary>后台缩放线程每发一次 SetWindowPos 调用一次（同步调用时长即目标窗口处理耗时）。</summary>
+        public static void Record(long postedTs, long callStartTs, long callEndTs, bool heavy)
         {
             double queue = Ms(callStartTs - postedTs);
             double call = Ms(callEndTs - callStartTs);
@@ -431,6 +435,7 @@ namespace EdgePad
             if (call < 0) call = 0;
             lock (Gate)
             {
+                _heavy = heavy;
                 _calls++;
                 _queueSum += queue; if (queue > _queueMax) _queueMax = queue;
                 _callSum += call; if (call > _callMax) _callMax = call;
@@ -568,39 +573,87 @@ namespace EdgePad
         }
     }
 
+    /// <summary>
+    /// 缩放发帧节流策略（纯函数，便于自检覆盖）。
+    /// 普通窗口按最小间隔 + 目标单帧处理耗时自适应；Chrome/Edge/Electron/WebView2 这类把内容交给自己
+    /// 合成/渲染进程的窗口，SetWindowPos 的 UI 线程调用很快返回、但真正的新画面要等渲染端异步呈现，
+    /// 若按 100Hz 灌给它，渲染端来不及出帧 → 扩大区域先黑一大片、内容很久才跟上，且程序被拖得严重卡顿；
+    /// 因此这类窗口限制到约 30fps，单帧跨度越大（快速甩动）越放宽间隔，让渲染端每一帧都能追上。
+    /// </summary>
+    internal static class WindowResizePacing
+    {
+        public const double LightMinPeriodMs = 10;     // 轻量窗口最小发帧间隔（约 100Hz，贴近 125Hz 触控采样）
+        public const double HeavyMinPeriodMs = 32;     // 异步合成窗口最小发帧间隔（约 30fps）
+        public const double ApplyFactor = 1.35;        // 按实测目标处理耗时自适应放宽（ema × 1.35）
+        public const double AdaptiveMaxMs = 50;        // 自适应上限，避免慢窗口被压到极低帧率
+        public const double PaintGapMs = 3;            // 同步返回后留出的空隙，让目标消息循环能处理 WM_PAINT
+        public const double RefusedBackoffMs = 25;     // 目标未采纳（被最小/最大尺寸约束等）时的退避
+        public const double HeavyJumpFactor = 0.15;    // 重内容窗口：单帧跨度每 1px 额外放宽的时间
+        public const double HeavyJumpMaxMs = 28;       // 重内容窗口：跨度额外放宽上限
+
+        /// <summary>窗口类（顶层或子窗口）是否属于 Chromium/Electron/WebView2 这类异步合成内容宿主。</summary>
+        public static bool IsHeavyFrameworkClass(string className)
+        {
+            if (string.IsNullOrEmpty(className)) return false;
+            string c = className.Trim();
+            if (c.StartsWith("Chrome_WidgetWin", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(c, "Chrome_RenderWidgetHostHWND", StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        /// <summary>两帧发出的最小间隔（毫秒）。jumpPx 为本次目标矩形相对上一帧的跨度之和。</summary>
+        public static double PeriodMs(bool heavy, double emaApplyMs, int jumpPx)
+        {
+            double period = heavy ? HeavyMinPeriodMs : LightMinPeriodMs;
+            double adaptive = Math.Min(AdaptiveMaxMs, Math.Max(0, emaApplyMs) * ApplyFactor);
+            if (adaptive > period) period = adaptive;
+            if (heavy && jumpPx > 0)
+            {
+                double extra = Math.Min(HeavyJumpMaxMs, jumpPx * HeavyJumpFactor);
+                if (HeavyMinPeriodMs + extra > period) period = HeavyMinPeriodMs + extra;
+            }
+            return period;
+        }
+    }
+
     public sealed class SystemWindowTarget : IWindowTarget
     {
         private const uint GA_ROOT = 2;
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
-        // 跨进程 SetWindowPos 默认同步 SendMessage（实测 WPF 单次 ~13ms）；v1.10.6 曾改成 ASYNC 后每帧无脑投递：
-        // 手势帧率高于目标窗口处理速度时，消息会在目标窗口队列里越积越多 → 延迟随时间越来越大、
-        // 目标窗口连续处理 resize 来不及重绘 → 扩大区域出现白块/黑块。
-        // 现在改为「单帧在途 + 目标矩形确认 + 限频」：同一时刻只允许一帧异步 SetWindowPos 在途，
-        // 轮询 GetWindowRect（不阻塞）等目标应用后再投下一帧（始终取最新矩形合并中间帧），
-        // 并保证两帧间隔 ≥ ResizeMinIntervalMs 给目标窗口留出 WM_PAINT 时间。
-        // 这样既不阻塞手势采样线程、不会消息堆积，也能让窗口全程紧跟手指且正常重绘。
-        private const uint SWP_ASYNCWINDOWPOS = 0x4000;
-        // 限频下限压到 10ms（100Hz）：单帧在途已保证消息不堆积，再给每帧留出一次目标窗口消息循环空隙，
-        // 既不会饿死 WM_PAINT，又能紧跟 125Hz 触控采样（多数目标窗口自身布局耗时 10~20ms）。
-        private const double ResizeMinIntervalMs = 10;
-        // 目标窗口没按请求变化（被 min/max 约束、忽略 SetWindowPos 等）时等待 40ms 就发下一帧，
-        // 原来的 100ms 会在这种窗口上把缩放拖成 10Hz 的卡顿。
-        private const double ResizeInFlightTimeoutMs = 40;
+        // 缩放应用策略：
+        // 跨进程 SetWindowPos 默认同步阻塞到目标窗口处理完（实测 WPF 一次约 13ms）；曾经改成 SWP_ASYNCWINDOWPOS
+        // 后每帧无脑投递：手势 125Hz 快于目标处理速度时，消息会在目标窗口队列里越积越多 → 拖得越久延迟越大、
+        // 目标来不及重绘 → 白块/黑块；之后改成「异步单帧在途 + 40ms 超时」仍会在目标窗口单帧处理超过 40ms 时
+        // 不断补发，队列再次堆积（快速拖动边缘抖动、操作一阵后要好几秒才排空）。
+        // 现在改为真正的背压：后台线程一次只发一帧「同步」SetWindowPos（返回即目标处理完），
+        // 输入线程只覆盖最新目标矩形，中间帧自然合并；发帧速率由目标窗口的消化速度决定，
+        // 目标再慢也只会降帧、绝不会在它队列里排队。
+        // 节流参数与「重内容窗口」识别见 WindowResizePacing。
+        private const double ResizeSyncStuckMs = 800;     // 同步调用卡住且目标无响应 → 看门狗放弃该工作线程
+        private const double ResizeIdleTimerMs = 300;     // 停止缩放多久后恢复系统默认计时器精度
         private IntPtr _capturedHwnd;
         private int _capturedX;
         private int _capturedY;
+        // 当前缩放目标是否为异步合成类窗口（Chrome/Edge/Electron/WebView2），按窗口缓存
+        private IntPtr _heavyCheckedHwnd;
+        private bool _heavyCheckedResult;
 
-        // 缩放专用后台线程：输入线程只更新最新目标矩形，后台线程按目标窗口的消化速度逐帧应用。
+        // 缩放专用后台线程：输入线程只更新最新目标矩形，后台线程同步逐帧应用。
         private readonly object _resizeGate = new object();
         private Thread _resizeThread;
+        private Thread _resizeWatchdog;
         private bool _resizePending;
         private IntPtr _resizeHwnd;
         private int _resizeX, _resizeY, _resizeW, _resizeH;
         private long _resizePostedTs;
         private long _resizeLastActivityTs;
         private bool _resizeTimerRaised;
+        // 当前正在同步调用 SetWindowPos 的工作线程与起始时间，供看门狗识别目标窗口无响应导致的卡死
+        private Thread _syncThread;
+        private IntPtr _syncHwnd;
+        private long _syncStartTs;
 
         public int ScreenWidth { get { return Native.GetSystemMetrics(0); } }
         public int ScreenHeight { get { return Native.GetSystemMetrics(1); } }
@@ -769,13 +822,18 @@ namespace EdgePad
                 _resizeLastActivityTs = _resizePostedTs;
                 if (!_resizeTimerRaised)
                 {
-                    // 缩放松手 500ms 后会自动恢复系统默认计时器精度
+                    // 缩放停止一小段时间后会自动恢复系统默认计时器精度
                     try { Native.TimeBeginPeriod(1); _resizeTimerRaised = true; } catch { }
                 }
                 if (_resizeThread == null)
                 {
-                    _resizeThread = new Thread(ResizeLoop) { IsBackground = true, Name = "EdgePad.WindowResize", Priority = ThreadPriority.AboveNormal };
+                    _resizeThread = new Thread(ResizeLoop) { IsBackground = true, Name = "EdgePad.WindowResize", Priority = ThreadPriority.Normal };
                     _resizeThread.Start();
+                }
+                if (_resizeWatchdog == null)
+                {
+                    _resizeWatchdog = new Thread(ResizeWatchdogLoop) { IsBackground = true, Name = "EdgePad.WindowResizeWatch" };
+                    _resizeWatchdog.Start();
                 }
                 Monitor.Pulse(_resizeGate);
             }
@@ -786,105 +844,216 @@ namespace EdgePad
             return (toTs - fromTs) * 1000.0 / Stopwatch.Frequency;
         }
 
+        private static long MsToTicks(double ms)
+        {
+            return (long)Math.Round(ms * Stopwatch.Frequency / 1000.0);
+        }
+
+        private bool IsCurrentResizeWorker(Thread self)
+        {
+            lock (_resizeGate) { return ReferenceEquals(_resizeThread, self); }
+        }
+
+        private static string ClassNameOf(IntPtr h)
+        {
+            var sb = new StringBuilder(128);
+            Native.GetClassNameW(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// 当前缩放目标是否是 Chromium/Electron/WebView2 这类异步合成内容宿主（顶层类或子窗口类命中），
+        /// 结果按窗口缓存，仅在切换目标窗口时重新判定一次。
+        /// </summary>
+        private bool IsHeavyContentWindow(IntPtr hwnd)
+        {
+            if (hwnd == _heavyCheckedHwnd) return _heavyCheckedResult;
+            bool heavy = false;
+            try
+            {
+                if (WindowResizePacing.IsHeavyFrameworkClass(ClassNameOf(hwnd))) heavy = true;
+                else
+                {
+                    int seen = 0;
+                    Native.EnumChildWindows(hwnd, (child, lp) =>
+                    {
+                        seen++;
+                        if (WindowResizePacing.IsHeavyFrameworkClass(ClassNameOf(child))) { heavy = true; return false; }
+                        return seen < 200;
+                    }, IntPtr.Zero);
+                }
+            }
+            catch { }
+            _heavyCheckedHwnd = hwnd;
+            _heavyCheckedResult = heavy;
+            return heavy;
+        }
+
         private void ResizeLoop()
         {
+            Thread self = Thread.CurrentThread;
             IntPtr lastHwnd = IntPtr.Zero;
             int lastX = 0, lastY = 0, lastW = 0, lastH = 0;
-            long lastSendTs = 0;
+            long lastSendTs = 0, lastReturnTs = 0, refusedTs = 0;
+            double emaApplyMs = 0;
 
-            bool inFlight = false;
-            IntPtr flightHwnd = IntPtr.Zero;
-            int sentX = 0, sentY = 0, sentW = 0, sentH = 0;
-            int beforeX = 0, beforeY = 0, beforeW = 0, beforeH = 0;
-            bool hadBefore = false;
-            long flightTs = 0;
+            bool hasDesired = false;
+            IntPtr dHwnd = IntPtr.Zero;
+            int dx = 0, dy = 0, dw = 0, dh = 0;
+            long dPostedTs = 0;
 
             while (true)
             {
-                // 1) 上一帧还在目标窗口队列里：轮询窗口实际矩形，等它应用后再发下一帧（绝不堆积消息）
-                if (inFlight)
-                {
-                    bool applied = false;
-                    Native.RECT ar;
-                    if (Native.GetWindowRect(flightHwnd, out ar))
-                    {
-                        int aw = ar.Right - ar.Left;
-                        int ah = ar.Bottom - ar.Top;
-                        bool matchesSent = Math.Abs(ar.Left - sentX) <= 1 && Math.Abs(ar.Top - sentY) <= 1
-                            && Math.Abs(aw - sentW) <= 1 && Math.Abs(ah - sentH) <= 1;
-                        bool changed = hadBefore && (ar.Left != beforeX || ar.Top != beforeY
-                            || aw != beforeW || ah != beforeH);
-                        applied = matchesSent || changed;
-                    }
-                    if (!applied && ElapsedMs(flightTs, Stopwatch.GetTimestamp()) < ResizeInFlightTimeoutMs)
-                    {
-                        Thread.Sleep(1);
-                        continue;
-                    }
-                    inFlight = false;
-                }
+                // 被看门狗放弃（卡在无响应的目标窗口上）后，旧线程返回时自行退出
+                if (!IsCurrentResizeWorker(self)) return;
 
-                // 2) 限频：给目标窗口留出重绘时间，避免连续 resize 把 WM_PAINT 饿死出现白块/黑块
-                double waitMs = ResizeMinIntervalMs - ElapsedMs(lastSendTs, Stopwatch.GetTimestamp());
-                if (waitMs > 0)
-                {
-                    if (waitMs >= 2) Thread.Sleep(1);
-                    else Thread.Yield();
-                    continue;
-                }
-
-                // 3) 取最新一帧目标矩形（期间到达的中间帧已被覆盖）
-                IntPtr hwnd;
-                int x, y, w, h;
-                long postedTs;
-                bool has = false;
+                // 1) 取最新目标矩形：输入线程 125Hz 写入，这里只拿最新一帧，中间帧被覆盖合并
                 lock (_resizeGate)
                 {
                     if (_resizePending)
                     {
-                        hwnd = _resizeHwnd;
-                        x = _resizeX; y = _resizeY; w = _resizeW; h = _resizeH;
-                        postedTs = _resizePostedTs;
+                        dHwnd = _resizeHwnd;
+                        dx = _resizeX; dy = _resizeY; dw = _resizeW; dh = _resizeH;
+                        dPostedTs = _resizePostedTs;
                         _resizePending = false;
-                        has = true;
+                        hasDesired = true;
                     }
-                    else
+                    else if (!hasDesired)
                     {
-                        hwnd = IntPtr.Zero; x = y = w = h = 0; postedTs = 0;
                         if (_resizeTimerRaised
-                            && ElapsedMs(_resizeLastActivityTs, Stopwatch.GetTimestamp()) >= 500)
+                            && ElapsedMs(_resizeLastActivityTs, Stopwatch.GetTimestamp()) >= ResizeIdleTimerMs)
                         {
                             try { Native.TimeEndPeriod(1); } catch { }
                             _resizeTimerRaised = false;
                         }
                         Monitor.Wait(_resizeGate, 20);
+                        continue;
                     }
                 }
-                if (!has || hwnd == IntPtr.Zero) continue;
-                if (hwnd == lastHwnd && x == lastX && y == lastY && w == lastW && h == lastH) continue;
-                if (Native.IsHungAppWindow(hwnd)) continue;   // 目标无响应时不往它队列里塞消息
+                if (!hasDesired) continue;
+                if (dHwnd == IntPtr.Zero) { hasDesired = false; continue; }
 
-                Native.RECT br;
-                hadBefore = Native.GetWindowRect(hwnd, out br);
-                if (hadBefore)
+                // 2) 与上一次发出的矩形相同：不重复发
+                if (dHwnd == lastHwnd && dx == lastX && dy == lastY && dw == lastW && dh == lastH)
                 {
-                    beforeX = br.Left; beforeY = br.Top;
-                    beforeW = br.Right - br.Left; beforeH = br.Bottom - br.Top;
+                    hasDesired = false;
+                    continue;
                 }
 
+                // 3) 节流 + 重绘空隙（等待期间若有新目标会立刻醒来取最新；未采纳时退避）
+                //    重内容窗口（Chromium/Electron/WebView2）按约 30fps 节奏发帧，且单帧跨度越大越放宽，
+                //    给它的渲染进程留出呈现新画面的时间，避免大片黑底和程序被拖卡。
+                bool heavy = IsHeavyContentWindow(dHwnd);
+                int jump = 0;
+                if (lastSendTs != 0 && lastHwnd == dHwnd)
+                    jump = Math.Abs(dx - lastX) + Math.Abs(dy - lastY) + Math.Abs(dw - lastW) + Math.Abs(dh - lastH);
+                long now = Stopwatch.GetTimestamp();
+                long earliest = 0;
+                if (lastSendTs != 0)
+                {
+                    double period = WindowResizePacing.PeriodMs(heavy, emaApplyMs, jump);
+                    earliest = Math.Max(earliest, lastSendTs + MsToTicks(period));
+                }
+                if (lastReturnTs != 0) earliest = Math.Max(earliest, lastReturnTs + MsToTicks(WindowResizePacing.PaintGapMs));
+                if (refusedTs != 0) earliest = Math.Max(earliest, refusedTs + MsToTicks(WindowResizePacing.RefusedBackoffMs));
+                if (now < earliest)
+                {
+                    lock (_resizeGate)
+                    {
+                        if (!_resizePending)
+                        {
+                            int wait = (int)Math.Ceiling(ElapsedMs(now, earliest));
+                            Monitor.Wait(_resizeGate, Math.Max(1, Math.Min(wait, 10)));
+                        }
+                    }
+                    continue;
+                }
+
+                // 4) 目标窗口无响应：先别往它队列里塞消息，保留目标矩形等它恢复后继续
+                if (Native.IsHungAppWindow(dHwnd))
+                {
+                    Thread.Sleep(20);
+                    continue;
+                }
+
+                // 5) 窗口已等于目标或已不存在：不无谓触发目标重排
+                Native.RECT cur;
+                if (!Native.GetWindowRect(dHwnd, out cur))
+                {
+                    hasDesired = false;
+                    continue;
+                }
+                int cw = cur.Right - cur.Left, ch = cur.Bottom - cur.Top;
+                if (cur.Left == dx && cur.Top == dy && cw == dw && ch == dh)
+                {
+                    hasDesired = false;
+                    lastHwnd = dHwnd; lastX = dx; lastY = dy; lastW = dw; lastH = dh;
+                    continue;
+                }
+
+                // 6) 同步 SetWindowPos：返回时目标窗口已处理完这一帧，形成天然背压——
+                // 目标快则跟到 100Hz，目标慢就自动降帧，绝不堆积；触控采样线程完全不受阻塞。
                 long callStart = Stopwatch.GetTimestamp();
-                Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, w, h,
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-                long nowTs = Stopwatch.GetTimestamp();
-                ResizeTelemetry.Record(postedTs, callStart, nowTs);
+                lock (_resizeGate)
+                {
+                    _syncThread = self;
+                    _syncHwnd = dHwnd;
+                    Volatile.Write(ref _syncStartTs, callStart);
+                }
+                Native.SetWindowPos(dHwnd, IntPtr.Zero, dx, dy, dw, dh, SWP_NOZORDER | SWP_NOACTIVATE);
+                long callEnd = Stopwatch.GetTimestamp();
+                lock (_resizeGate)
+                {
+                    if (ReferenceEquals(_syncThread, self))
+                    {
+                        _syncThread = null;
+                        Volatile.Write(ref _syncStartTs, 0L);
+                    }
+                }
+                ResizeTelemetry.Record(dPostedTs, callStart, callEnd, heavy);
+                if (!IsCurrentResizeWorker(self)) return;
+                double applyMs = ElapsedMs(callStart, callEnd);
+                if (applyMs < 0) applyMs = 0;
+                if (applyMs > 200) applyMs = 200;
+                emaApplyMs = emaApplyMs <= 0 ? applyMs : emaApplyMs * 0.75 + applyMs * 0.25;
 
-                lastHwnd = hwnd; lastX = x; lastY = y; lastW = w; lastH = h;
-                lastSendTs = nowTs;
+                // 调用返回后窗口矩形一点没变 → 目标未采纳（通常被最小/最大尺寸约束），退避后再试
+                Native.RECT after;
+                bool moved = Native.GetWindowRect(dHwnd, out after)
+                    && (after.Left != cur.Left || after.Top != cur.Top
+                        || (after.Right - after.Left) != cw || (after.Bottom - after.Top) != ch);
+                refusedTs = moved ? 0 : callEnd;
 
-                inFlight = true;
-                flightHwnd = hwnd;
-                sentX = x; sentY = y; sentW = w; sentH = h;
-                flightTs = nowTs;
+                lastHwnd = dHwnd; lastX = dx; lastY = dy; lastW = dw; lastH = dh;
+                lastSendTs = callStart;
+                lastReturnTs = callEnd;
+                hasDesired = false;
+            }
+        }
+
+        /// <summary>
+        /// 看门狗：同步 SetWindowPos 对无响应窗口会一直阻塞，若超过阈值且目标确实无响应，
+        /// 就放弃卡住的缩放线程、换一个新线程继续服务后续缩放，避免其他窗口也无法缩放。
+        /// </summary>
+        private void ResizeWatchdogLoop()
+        {
+            while (true)
+            {
+                Thread.Sleep(400);
+                long ts = Volatile.Read(ref _syncStartTs);
+                if (ts == 0) continue;
+                if (ElapsedMs(ts, Stopwatch.GetTimestamp()) < ResizeSyncStuckMs) continue;
+                IntPtr h = _syncHwnd;
+                if (h == IntPtr.Zero || !Native.IsHungAppWindow(h)) continue;
+                lock (_resizeGate)
+                {
+                    if (Volatile.Read(ref _syncStartTs) != ts) continue;
+                    _syncThread = null;
+                    Volatile.Write(ref _syncStartTs, 0L);
+                    var t = new Thread(ResizeLoop) { IsBackground = true, Name = "EdgePad.WindowResize", Priority = ThreadPriority.Normal };
+                    _resizeThread = t;
+                    t.Start();
+                }
             }
         }
 

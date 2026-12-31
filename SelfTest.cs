@@ -4143,6 +4143,200 @@ namespace EdgePad
                 return palmSilent && normalSounds;
             }, "防误触区点击音判定不正确");
 
+            // ==== 触控板单指静止按住左键（模拟左键按住/拖拽）====
+            CheckBool(sb, "单指静止达到延迟后按住左键，移动保持、抬手松开", () =>
+            {
+                var seq = new List<bool>();
+                bool at200 = true, at300 = false, afterMove = false, afterLift = true;
+                long tt = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seq.Add(d);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 280;
+                    Feed(e, 1, 900, 600);                 // t=1000 落指
+                    tt = 1100; Feed(e, 1, 900, 600);
+                    tt = 1200; Feed(e, 1, 900, 600);      // 静止 200ms：未到 280
+                    at200 = e.TouchLeftDownDebug;
+                    tt = 1300; Feed(e, 1, 900, 600);      // 静止 300ms → 触发按下
+                    at300 = e.TouchLeftDownDebug;
+                    tt = 1310; Feed(e, 1, 1000, 600);     // 移动手指（拖拽中仍保持按下）
+                    afterMove = e.TouchLeftDownDebug;
+                    tt = 1320; Feed(e, 0, 0, 0);          // 抬手 → 松开
+                    afterLift = e.TouchLeftDownDebug;
+                }, null, () => tt);
+                return !at200 && at300 && afterMove && !afterLift
+                    && seq.Count == 2 && seq[0] && !seq[1];
+            }, "按下/抬起序列或状态不正确");
+
+            CheckBool(sb, "单指未静止就移动（普通移动光标）不触发按住", () =>
+            {
+                var seq = new List<bool>();
+                long tt = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seq.Add(d);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 280;
+                    Feed(e, 1, 900, 600); tt += 100;
+                    Feed(e, 1, 960, 600); tt += 100;   // 位移 60（>容差）→ 取消候选
+                    Feed(e, 1, 960, 600); tt += 300;
+                    Feed(e, 1, 960, 600); tt += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tt);
+                return seq.Count == 0;
+            }, "触发了按住");
+
+            CheckBool(sb, "按住中第二指落下立即松开左键，多指手势不被卡住", () =>
+            {
+                var seq = new List<bool>();
+                long tt = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seq.Add(d);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 200;
+                    Feed(e, 1, 900, 600); tt += 220;
+                    Feed(e, 1, 900, 600);              // 触发按下
+                    tt += 10;
+                    FeedContacts(e, 0, 900, 600, 1, 900, 600); tt += 10;   // 第二指 → 松开
+                    FeedContacts(e, 0, 900, 600, 1, 900, 600); tt += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tt);
+                return seq.Count == 2 && seq[0] && !seq[1];
+            }, "第二指落下后未松开左键");
+
+            CheckBool(sb, "单指静止按住无需新报文也能由定时器触发，且边缘区与防误触区不触发", () =>
+            {
+                var seqTick = new List<bool>();
+                long tk = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seqTick.Add(d);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 280;
+                    Feed(e, 1, 900, 600);
+                    tk = 1200; e.Tick();            // 200ms：未触发
+                    bool early = seqTick.Count == 0;
+                    tk = 1320; e.Tick();            // 320ms：触发
+                    bool down = seqTick.Count == 1 && seqTick[0] && e.TouchLeftDownDebug;
+                    Feed(e, 0, 0, 0); tk += 10;     // 抬手
+                    if (!(early && down)) { seqTick.Clear(); return; }
+                }, null, () => tk);
+                bool tickOk = seqTick.Count == 2 && seqTick[0] && !seqTick[1];
+
+                var seqEdge = new List<bool>();
+                long te = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seqEdge.Add(d);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 200;
+                    Feed(e, 1, 60, 600); te += 250;   // 左边缘起手
+                    Feed(e, 1, 60, 600); te += 200;
+                    Feed(e, 0, 0, 0);
+                }, null, () => te);
+                bool edgeOk = seqEdge.Count == 0;
+
+                var seqPalm = new List<bool>();
+                long tp = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seqPalm.Add(d);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 200;
+                    e.S.PalmGuard = true;
+                    Feed(e, 1, (int)(0.90 * MAX_X), (int)(0.90 * MAX_Y)); tp += 250;
+                    Feed(e, 1, (int)(0.90 * MAX_X), (int)(0.90 * MAX_Y)); tp += 50;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tp);
+                bool palmOk = seqPalm.Count == 0;
+
+                return tickOk && edgeOk && palmOk;
+            }, "定时触发/边缘/防误触判定不正确");
+
+            CheckBool(sb, "关闭触控板单指按住开关或总开关时不注入左键", () =>
+            {
+                var seqOff = new List<bool>();
+                long to = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seqOff.Add(d);
+                    e.S.TouchLeftHold = false;
+                    Feed(e, 1, 900, 600); to += 300;
+                    Feed(e, 1, 900, 600); to += 100;
+                    Feed(e, 0, 0, 0);
+                }, null, () => to);
+                bool offOk = seqOff.Count == 0;
+
+                bool disabledOk = seqOff.Count == 0;
+                long td = 1000;
+                Play(e =>
+                {
+                    e.TouchLeftInject = d => seqOff.Add(d);
+                    e.S.Enabled = false;
+                    e.S.TouchLeftHold = true;
+                    Feed(e, 1, 900, 600); td += 300;
+                    Feed(e, 1, 900, 600);
+                    Feed(e, 0, 0, 0);
+                }, null, () => td);
+                disabledOk = seqOff.Count == 0;
+                return offOk && disabledOk;
+            }, "关闭状态下仍注入了左键");
+
+            CheckBool(sb, "触控板单指按住：原生点击抑制只吞非注入事件且放行外接鼠标", () =>
+            {
+                const int down = 0x0201, up = 0x0202, right = 0x0204;
+                bool a = ClickSuppressor.ShouldSwallowNativeTouchLeft(down, 1000, 1100, 0, false);
+                bool b = ClickSuppressor.ShouldSwallowNativeTouchLeft(up, 1000, 1100, 0, false);
+                bool tagged = !ClickSuppressor.ShouldSwallowNativeTouchLeft(down, 1000, 1100, 0, true);
+                bool ext = !ClickSuppressor.ShouldSwallowNativeTouchLeft(down, 1000, 1100, 1200, false);
+                bool expired = !ClickSuppressor.ShouldSwallowNativeTouchLeft(down, 1200, 1100, 0, false);
+                bool rightKey = !ClickSuppressor.ShouldSwallowNativeTouchLeft(right, 1000, 1100, 0, false);
+                return a && b && tagged && ext && expired && rightKey;
+            }, "原生点击抑制判定不正确");
+
+            CheckBool(sb, "触控板单指按住设置与方案往返", () =>
+            {
+                var s1 = Settings.CreateDefault();
+                s1.TouchLeftHold = true;
+                s1.TouchLeftHoldDelayMs = 450;
+                var p = GestureProfile.FromSettings(s1);
+                var s2 = Settings.CreateDefault();
+                p.ApplyTo(s2);
+                var p2 = new GestureProfile { TouchLeftHoldDelayMs = 50 };
+                var s3 = Settings.CreateDefault();
+                p2.ApplyTo(s3);
+                return s2.TouchLeftHold && s2.TouchLeftHoldDelayMs == 450
+                    && p.TouchLeftHold && p.TouchLeftHoldDelayMs == 450
+                    && s3.TouchLeftHoldDelayMs == 120;
+            }, "设置或方案往返丢失/未夹取");
+
+            CheckBool(sb, "重内容窗口（Chromium/Electron/WebView2）识别与缩放节流", () =>
+            {
+                bool clsOk = WindowResizePacing.IsHeavyFrameworkClass("Chrome_WidgetWin_1")
+                    && WindowResizePacing.IsHeavyFrameworkClass("Chrome_WidgetWin_0")
+                    && WindowResizePacing.IsHeavyFrameworkClass("Chrome_RenderWidgetHostHWND")
+                    && !WindowResizePacing.IsHeavyFrameworkClass("Notepad")
+                    && !WindowResizePacing.IsHeavyFrameworkClass("Progman")
+                    && !WindowResizePacing.IsHeavyFrameworkClass("");
+                // 轻量窗口：默认 10ms，慢窗口按实测耗时自适应放宽但不超过上限
+                double lightFast = WindowResizePacing.PeriodMs(false, 0, 0);
+                double lightSlow = WindowResizePacing.PeriodMs(false, 25, 0);
+                double lightCap = WindowResizePacing.PeriodMs(false, 200, 0);
+                // 重内容窗口：至少约 30fps；单帧跨度越大越放宽，且有上限
+                double heavyIdle = WindowResizePacing.PeriodMs(true, 1, 0);
+                double heavyJumpSmall = WindowResizePacing.PeriodMs(true, 1, 10);
+                double heavyJumpBig = WindowResizePacing.PeriodMs(true, 1, 200);
+                return clsOk
+                    && Math.Abs(lightFast - 10) < 0.01
+                    && Math.Abs(lightSlow - 33.75) < 0.01
+                    && Math.Abs(lightCap - 50) < 0.01
+                    && Math.Abs(heavyIdle - 32) < 0.01
+                    && heavyJumpSmall > 32 && heavyJumpSmall < 40
+                    && Math.Abs(heavyJumpBig - 60) < 0.01;
+            }, "重内容窗口识别或节流周期计算不正确");
+
             CheckBool(sb, "不同提示音峰值响度已统一（避免忽大忽小）", () =>
             {
                 Func<byte[], int> peak = w =>

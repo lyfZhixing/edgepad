@@ -30,13 +30,15 @@ namespace EdgePad
 
         public static int Pending { get { lock (Gate) return Queue.Count; } }
 
-        public static void Post(Native.INPUT[] batch, Action done = null, int delayMs = 0)
+        public static void Post(Native.INPUT[] batch, Action done = null, int delayMs = 0, bool critical = false)
         {
             if (batch == null || batch.Length == 0) return;
             lock (Gate)
             {
                 EnsureWorker();
-                if (Queue.Count >= 128) { Dropped++; }
+                // critical 批次（如模拟按住左键的按下/抬起）即使队列接近上限也不能丢：
+                // 丢了「抬起」会把左键永久卡在按下状态。
+                if (Queue.Count >= 128 && !critical) { Dropped++; }
                 else Queue.Enqueue(new Item { Batch = batch, Done = done, DelayMs = delayMs });
                 Posted++;
                 Monitor.Pulse(Gate);

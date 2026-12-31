@@ -139,6 +139,21 @@ namespace EdgePad
         private long _lastKeyMs;
         private long _downAtMs, _lastSampleMs;
 
+        // 触控板单指静止 → 模拟按住鼠标左键（轻点仍交给系统原生，不动边缘/多指手势）
+        private bool _tlTracking;      // 正在跟踪一次单指接触
+        private bool _tlCandidate;     // 仍满足「静止未移动」条件，可触发按住
+        private bool _tlDownSent;      // 已注入左键按下（保持中）
+        private int _tlId = -1;        // 当前跟踪的触点 Id
+        private bool _tlBlock;         // 本次接触序列不再起算（多指/边缘/接管/功能关闭），等全部抬离才解除
+        private long _tlStartMs, _tlLastReportMs;
+        private double _tlX0, _tlY0, _tlMaxMove;
+        private const double TouchLeftMoveTol = 0.02;   // 静止判定容差（归一化坐标）
+        private const int TouchLeftStaleMs = 10000;      // 按住中长时间收不到报文的安全释放阈值
+        internal Action<bool> TouchLeftInject;           // 自检注入钩子：true=按下 / false=松开
+        internal bool TouchLeftDownDebug { get { return _tlDownSent; } }
+        /// <summary>单指静止计时中（等待触发按住）：界面定时器保持 30fps，避免静止无报文时降频到 100ms 导致触发延迟。</summary>
+        public bool TouchLeftPending { get { return _tlTracking && _tlCandidate && !_tlDownSent; } }
+
         public void NotifyKeystroke()
         {
             long now = Now();
@@ -347,12 +362,158 @@ namespace EdgePad
         }
 
 
+        // ===================== 触控板单指静止 → 模拟按住鼠标左键 =====================
+        private int TouchLeftDelayMs()
+        {
+            int d = S.TouchLeftHoldDelayMs;
+            if (d <= 0) d = 280;
+            return Math.Max(120, Math.Min(1000, d));
+        }
+
+        private void TouchLeftInjectState(bool down)
+        {
+            var hook = TouchLeftInject;
+            if (hook != null) { try { hook(down); } catch { } return; }
+            if (DryRun) return;
+            if (down) MouseAction.TouchLeftDown(); else MouseAction.TouchLeftUp();
+        }
+
+        private void InjectTouchLeftDown(long now)
+        {
+            if (_tlDownSent) return;
+            if (MouseAction.LeftHeld) { _tlCandidate = false; return; }   // 已有切换式按住：不叠加，避免互相提前松开
+            _tlDownSent = true;
+            _tlCandidate = false;
+            TouchLeftInjectState(true);
+            Trace?.Invoke("触控板单指按住：注入左键按下 静止=" + (now - _tlStartMs)
+                + "ms 设定=" + TouchLeftDelayMs() + "ms");
+        }
+
+        private void ReleaseTouchLeftDown(string reason, bool armSuppress)
+        {
+            bool wasDown = _tlDownSent;
+            _tlTracking = false;
+            _tlCandidate = false;
+            _tlDownSent = false;
+            _tlId = -1;
+            if (!wasDown) return;
+            // 静止按住后抬手：Windows 精准触控板可能把这次长按仍判成轻点再补一次原生点击，短暂吞掉它。
+            // 拖拽中移动明显则系统本来就不会补轻点，无需拦截。
+            if (!DryRun && armSuppress && _tlMaxMove <= 0.04)
+                ClickSuppressor.SuppressNativeTouchLeft(120);
+            TouchLeftInjectState(false);
+            Trace?.Invoke("触控板单指松开左键：" + reason);
+        }
+
+        private void CancelTouchLeft(string reason, long now, bool fingersDown = true)
+        {
+            if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown(reason, true);
+            if (fingersDown) _tlBlock = true;   // 当前仍未抬手：等所有手指抬离后才允许下次重新起算
+        }
+
+        /// <summary>每帧喂入（已按防误触过滤后的）单指触点：静止达到设定延迟后按下左键，抬手/打断松开。</summary>
+        private void UpdateTouchLeft(List<Contact> contacts, int n, int maxX, int maxY, long now)
+        {
+            if (!S.TouchLeftHold)
+            {
+                if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown("功能关闭", true);
+                _tlBlock = n > 0;
+                return;
+            }
+            if (n == 0)
+            {
+                if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown("抬手", true);
+                _tlBlock = false;
+                return;
+            }
+            if (n != 1)
+            {
+                if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown("多指打断", true);
+                _tlBlock = true;
+                return;
+            }
+            var c = contacts[0];
+            if (!c.Confidence)
+            {
+                if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown("触点无效", true);
+                _tlBlock = true;
+                return;
+            }
+            double nx = c.X / Math.Max(1, maxX);
+            double ny = c.Y / Math.Max(1, maxY);
+
+            if (!_tlTracking)
+            {
+                if (_tlBlock) return;
+                // 边缘/角落属于原有手势区，单指按住只在中间区域生效
+                if (HitEdge(nx, ny) != null || HitCorner(nx, ny) != null) { _tlBlock = true; return; }
+                _tlTracking = true;
+                _tlCandidate = true;
+                _tlDownSent = false;
+                _tlId = c.Id;
+                _tlStartMs = now;
+                _tlLastReportMs = now;
+                _tlX0 = nx; _tlY0 = ny;
+                _tlMaxMove = 0;
+                Trace?.Invoke("单指按住候选：开始计时 延迟=" + TouchLeftDelayMs() + "ms");
+                return;
+            }
+            if (c.Id != _tlId)
+            {
+                ReleaseTouchLeftDown("触点切换", true);
+                _tlBlock = true;
+                return;
+            }
+            _tlLastReportMs = now;
+            double mv = Math.Max(Math.Abs(nx - _tlX0), Math.Abs(ny - _tlY0));
+            if (mv > _tlMaxMove) _tlMaxMove = mv;
+            if (!_tlDownSent)
+            {
+                if (_tlCandidate && _tlMaxMove > TouchLeftMoveTol)
+                {
+                    _tlCandidate = false;
+                    Trace?.Invoke("单指按住候选：位移超过容差，取消（仍是普通移动光标）");
+                }
+                if (_tlCandidate && now - _tlStartMs >= TouchLeftDelayMs())
+                    InjectTouchLeftDown(now);
+            }
+        }
+
+        /// <summary>定时器驱动：手指静止时部分触控板不再持续上报，需要在这里按时触发按住，并处理超时释放。</summary>
+        private void TickTouchLeft(long now)
+        {
+            if (!S.Enabled || !S.TouchLeftHold)
+            {
+                if (_tlTracking || _tlDownSent)
+                {
+                    ReleaseTouchLeftDown(!S.Enabled ? "总开关关闭" : "功能关闭", true);
+                    _tlBlock = true;
+                }
+                return;
+            }
+            if (!_tlTracking)
+            {
+                if (_tlDownSent) { ReleaseTouchLeftDown("状态复位", true); _tlBlock = true; }
+                return;
+            }
+            if (!_tlDownSent && _tlCandidate)
+            {
+                if (now - _tlStartMs >= TouchLeftDelayMs()) InjectTouchLeftDown(now);
+            }
+            else if (_tlDownSent && now - _tlLastReportMs > TouchLeftStaleMs)
+            {
+                ReleaseTouchLeftDown("无报文超时", true);
+                _tlBlock = true;
+            }
+        }
+
         /// <summary>没有报文时由界面定时器驱动，用来发现抬手。</summary>
         public void Tick()
         {
             long now = Now();
             TryFirePendingDouble(now);
             CheckMouseRelayTimeout(now);
+            TickTouchLeft(now);
             if (AbsoluteTouchMode.On) AbsoluteTouchMode.Tick(now, S, DryRun);
             if (NumpadMode.On) NumpadMode.Tick(now, S, DryRun);
             if (RadialMenuMode.Tick(now, S, DryRun))
@@ -461,6 +622,7 @@ namespace EdgePad
             // 全屏绝对触控模式（实验性）：最高优先级独占接管（与数字小键盘、圆盘互斥）
             if (AbsoluteTouchMode.On)
             {
+                CancelTouchLeft("全屏触控接管", now, cc > 0);
                 if (!S.Enabled)
                 {
                     AbsoluteTouchMode.Set(false, "总开关关闭", DryRun);
@@ -478,6 +640,7 @@ namespace EdgePad
             // 数字小键盘模式：最高优先级拦截（高于圆盘、视频模式与边缘手势，且不受右下角 PalmGuard 与自身按键 TypingGuard 干扰）
             if (NumpadMode.On)
             {
+                CancelTouchLeft("数字小键盘接管", now, cc > 0);
                 if (!S.Enabled)
                 {
                     NumpadMode.Set(false);
@@ -495,6 +658,7 @@ namespace EdgePad
             // 圆盘菜单（已呼出态）：次高优先级完整接管，不受防误触与打字暂停打断
             if (RadialMenuMode.Active)
             {
+                CancelTouchLeft("圆盘菜单接管", now, cc > 0);
                 if (!S.Enabled)
                 {
                     RadialMenuMode.Close("总开关关闭");
@@ -512,6 +676,7 @@ namespace EdgePad
             // 打字期间整体暂停：全板都可能被手掌碰到，此时不接受任何新手势
             if (S.TypingGuard && S.TypingPauseAll && now - _lastKeyMs < S.TypingQuietMs)
             {
+                CancelTouchLeft("打字暂停", now, cc > 0);
                 if (_down || _fiveActive || _threeActive) Reset();
                 if (_dragging) EndDrag();
                 if (_threeDragging) CancelThreeDrag();
@@ -530,6 +695,7 @@ namespace EdgePad
 
             if (!S.Enabled)
             {
+                CancelTouchLeft("总开关关闭", now, n > 0);
                 if (_down) EndGesture(now);
                 EndDrag();
                 if (_threeDragging) CancelThreeDrag();
@@ -543,6 +709,7 @@ namespace EdgePad
 
             if (_down && now - _lastSampleMs > 80) EndGesture(_lastSampleMs);
             _lastSampleMs = now;
+            UpdateTouchLeft(contacts, n, maxX, maxY, now);
 
             // 抬手接力保持态：等待同指重新落板续拖，或超时/其它触点打断时松开按键
             if (_mouseRelayButton != 0)
@@ -582,6 +749,7 @@ namespace EdgePad
             // 圆盘菜单触发监测（底边缘中段单指长按 / 第二指零等待快开）
             if (RadialMenuMode.HandleSample(contacts, ccEff, maxX, maxY, now, S, DryRun))
             {
+                CancelTouchLeft("圆盘菜单接管", now, n > 0);
                 if (_down || _fiveActive || _threeActive) Reset();
                 if (_twoActive) { _twoActive = false; _twoX.Clear(); _twoY.Clear(); }
                 return;
@@ -2371,6 +2539,7 @@ namespace EdgePad
             if (_threeDragging) EndThreeDrag();
             if (_threeActive) FinishThree(Now());
             FlushMouseRelay("退出");
+            ReleaseTouchLeftDown("退出", false);
             MouseAction.ReleaseHeld();   // 防止“按住左键”动作在退出后残留按下状态
             Reset();
         }

@@ -261,6 +261,13 @@ namespace EdgePad
             ChkSnap.Unchecked += OnSnapChanged;
             ChkThreeLift.Checked += OnThreeLiftChanged;
             ChkThreeLift.Unchecked += OnThreeLiftChanged;
+            ChkTouchLeftHold.Checked += OnTouchLeftHoldChanged;
+            ChkTouchLeftHold.Unchecked += OnTouchLeftHoldChanged;
+            TxtTouchLeftDelay.LostFocus += (s, e) => CommitTouchLeftDelay();
+            TxtTouchLeftDelay.KeyDown += (s, e) =>
+            {
+                if (e.Key == Key.Enter) { CommitTouchLeftDelay(); BtnDragResizeKey.Focus(); e.Handled = true; }
+            };
             BtnDragResizeKey.Click += OnDragResizeKeyClick;
             BtnDragResizeClear.Click += OnDragResizeKeyClear;
             ChkResizeFinger2.Checked += OnResizeFingerChanged;
@@ -538,8 +545,12 @@ namespace EdgePad
             long nowMs = Environment.TickCount64;
             if (_recorder != null) _recorder.Tick(nowMs);
 
+            // 单指静止等待触发按住期间保持 30fps，否则手指静止无报文时定时器会降到 100ms，触发明显变慢
+            bool tlPending = _engine.TouchLeftPending;
+            if (tlPending && _ui.Interval.TotalMilliseconds > 33)
+                _ui.Interval = TimeSpan.FromMilliseconds(33);
             // 手离开 300ms 后把定时器降频，空闲时不再 30fps 空转
-            if (nowMs - _lastReportMs > 300 && _ui.Interval.TotalMilliseconds < 90)
+            if (nowMs - _lastReportMs > 300 && !tlPending && _ui.Interval.TotalMilliseconds < 90)
                 _ui.Interval = TimeSpan.FromMilliseconds(100);
 
             // 只有真的来了新报文、或轨迹还在淡出时才重绘。
@@ -1870,6 +1881,8 @@ namespace EdgePad
             ChkFreeze.IsChecked = _engine.S.FreezeCursor;
             ChkSnap.IsChecked = _engine.S.SnapEdges;
             ChkThreeLift.IsChecked = _engine.S.ThreeFingerLiftContinue;
+            ChkTouchLeftHold.IsChecked = _engine.S.TouchLeftHold;
+            TxtTouchLeftDelay.Text = _engine.S.TouchLeftHoldDelayMs.ToString();
             ChkResizeFinger2.IsChecked = _engine.S.WindowDragResizeFinger2;
             ChkResizeFinger1.IsChecked = _engine.S.WindowDragResizeFinger1;
             ChkResizeHoldStill.IsChecked = _engine.S.WindowDragResizeHoldStill;
@@ -2049,6 +2062,27 @@ namespace EdgePad
             _engine.S.Save();
         }
 
+        private void OnTouchLeftHoldChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            _engine.S.TouchLeftHold = ChkTouchLeftHold.IsChecked == true;
+            _engine.S.Save();
+            LogTrace("触控板单指按住左键 = " + _engine.S.TouchLeftHold
+                + " 延迟=" + _engine.S.TouchLeftHoldDelayMs + "ms");
+        }
+
+        private void CommitTouchLeftDelay()
+        {
+            if (_applying) return;
+            int v = ParseDelayBox(TxtTouchLeftDelay, _engine.S.TouchLeftHoldDelayMs, 120, 1000);
+            if (v != _engine.S.TouchLeftHoldDelayMs)
+            {
+                _engine.S.TouchLeftHoldDelayMs = v;
+                _engine.S.Save();
+                LogTrace("触控板单指按住左键延迟 = " + v + "ms");
+            }
+        }
+
         private void OnResizeFingerChanged(object sender, RoutedEventArgs e)
         {
             if (_applying) return;
@@ -2081,13 +2115,13 @@ namespace EdgePad
             }
         }
 
-        private int ParseDelayBox(TextBox box, int current)
+        private int ParseDelayBox(TextBox box, int current, int min = 50, int max = 3000)
         {
             int v;
             if (!int.TryParse((box.Text ?? "").Trim(), out v))
                 v = current;
             if (v <= 0) v = current;
-            v = Math.Max(50, Math.Min(3000, v));
+            v = Math.Max(min, Math.Min(max, v));
             box.Text = v.ToString();
             return v;
         }
