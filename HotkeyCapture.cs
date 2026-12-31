@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 
 namespace EdgePad
@@ -89,8 +90,15 @@ namespace EdgePad
 
         private static volatile bool _ctrl, _shift, _alt, _win;
         private static volatile bool _allowModifierOnly;   // 允许只按修饰键（如 Ctrl+Alt）就完成录制
+        private static volatile bool _sideSpecific;        // 区分左右侧修饰键，并把 F23 记为 Copilot
         private static volatile bool _anyModifier;         // 本次录制期间是否按下过修饰键
         private static volatile bool _seenCtrl, _seenShift, _seenAlt, _seenWin;   // 本次录制期间按过哪些修饰键
+        // 左右侧分开的按下状态与“本次录制期间按过”的状态（侧区分模式用）
+        private static volatile bool _lCtrl, _rCtrl, _lShift, _rShift, _lAlt, _rAlt, _lWin, _rWin;
+        private static volatile bool _seenLCtrl, _seenRCtrl, _seenLShift, _seenRShift, _seenLAlt, _seenRAlt, _seenLWin, _seenRWin;
+        private static int _completed;                      // 本次录制是否已生成结果（钩子与轮询互斥，只触发一次）
+        private static volatile bool _polling;
+        private static Thread _pollThread;
 
         /// <summary>录到一组完整组合键。在钩子线程上触发，订阅方自己切回界面线程。</summary>
         public static event Action<string> Captured;
@@ -107,7 +115,8 @@ namespace EdgePad
 
         /// <summary>开始录制。返回 false 表示钩子没装上（此时应回退到别的方式）。</summary>
         /// <param name="allowModifierOnly">true 时只按修饰键（如 Alt、Ctrl+Alt）并在松开后完成录制；false 时必须有主键。</param>
-        public static bool Start(bool allowModifierOnly = false)
+        /// <param name="sideSpecific">true 时区分左/右 Ctrl、Shift、Alt 并输出 LCtrl/RCtrl/LShift/RShift/LAlt/RAlt/LWin/RWin，Copilot 键记作 Copilot；false 保持原有通用名称。</param>
+        public static bool Start(bool allowModifierOnly = false, bool sideSpecific = false)
         {
             EnsureThread();
             long until = Environment.TickCount64 + 1500;
@@ -117,16 +126,85 @@ namespace EdgePad
             if (_hook == IntPtr.Zero) return false;
 
             // 起录时已经按着的修饰键也要算进去（用户可能先按住 Ctrl 再点录制）
-            _ctrl = Down(0x11) || Down(0xA2) || Down(0xA3);
-            _shift = Down(0x10) || Down(0xA0) || Down(0xA1);
-            _alt = Down(0x12) || Down(0xA4) || Down(0xA5);
-            _win = Down(0x5B) || Down(0x5C);
+            _lCtrl = Down(0xA2); _rCtrl = Down(0xA3);
+            _lShift = Down(0xA0); _rShift = Down(0xA1);
+            _lAlt = Down(0xA4); _rAlt = Down(0xA5);
+            _lWin = Down(0x5B); _rWin = Down(0x5C);
+            _ctrl = Down(0x11) || _lCtrl || _rCtrl;
+            _shift = Down(0x10) || _lShift || _rShift;
+            _alt = Down(0x12) || _lAlt || _rAlt;
+            _win = _lWin || _rWin;
+            _sideSpecific = sideSpecific;
             _allowModifierOnly = allowModifierOnly;
             _anyModifier = _ctrl || _shift || _alt || _win;
             _seenCtrl = _ctrl; _seenShift = _shift; _seenAlt = _alt; _seenWin = _win;
+            _seenLCtrl = _lCtrl; _seenRCtrl = _rCtrl; _seenLShift = _lShift; _seenRShift = _rShift;
+            _seenLAlt = _lAlt; _seenRAlt = _rAlt; _seenLWin = _lWin; _seenRWin = _rWin;
 
+            _completed = 0;
             _active = true;
+            // 纯修饰键录制额外起一个轻量轮询做兜底：即使键盘钩子没收到修饰键事件
+            //（其它软件更早的钩子拦截、键盘固件合成事件等），也能按物理按下/松开完成录制。
+            if (allowModifierOnly) StartModifierPoll();
             RaiseModifiers();
+            return true;
+        }
+
+        private static void StartModifierPoll()
+        {
+            _polling = true;
+            bool seenCtrl = _seenCtrl, seenShift = _seenShift, seenAlt = _seenAlt, seenWin = _seenWin;
+            bool seenLC = _seenLCtrl, seenRC = _seenRCtrl, seenLS = _seenLShift, seenRS = _seenRShift;
+            bool seenLA = _seenLAlt, seenRA = _seenRAlt, seenLW = _seenLWin, seenRW = _seenRWin;
+            bool any = seenCtrl || seenShift || seenAlt || seenWin;
+            var t = new Thread(() =>
+            {
+                while (_polling && _active)
+                {
+                    Thread.Sleep(12);
+                    if (!_polling || !_active) break;
+                    bool lc = Down(0xA2), rc = Down(0xA3), ls = Down(0xA0), rs = Down(0xA1);
+                    bool la = Down(0xA4), ra = Down(0xA5), lw = Down(0x5B), rw = Down(0x5C);
+                    bool c = Down(0x11) || lc || rc;
+                    bool s = Down(0x10) || ls || rs;
+                    bool a = Down(0x12) || la || ra;
+                    bool w = lw || rw;
+                    if (c) { seenCtrl = true; any = true; }
+                    if (s) { seenShift = true; any = true; }
+                    if (a) { seenAlt = true; any = true; }
+                    if (w) { seenWin = true; any = true; }
+                    if (lc) seenLC = true; if (rc) seenRC = true;
+                    if (ls) seenLS = true; if (rs) seenRS = true;
+                    if (la) seenLA = true; if (ra) seenRA = true;
+                    if (lw) seenLW = true; if (rw) seenRW = true;
+                    if (any && !(c || s || a || w))
+                    {
+                        string chord = _sideSpecific
+                            ? BuildSideChord(seenLC, seenRC, seenLS, seenRS, seenLA, seenRA, seenLW, seenRW)
+                            : KeyNames.ModifierChord(seenCtrl, seenShift, seenAlt, seenWin);
+                        if (chord.Length > 0) TryComplete(chord);
+                        else _active = false;
+                        break;
+                    }
+                }
+            })
+            { IsBackground = true, Name = "EdgePad.KeyPoll" };
+            _pollThread = t;
+            t.Start();
+        }
+
+        /// <summary>钩子与轮询共用：保证一次录制只结算一次。</summary>
+        private static bool TryComplete(string chord)
+        {
+            if (Interlocked.Exchange(ref _completed, 1) != 0) return false;
+            _active = false;
+            _allowModifierOnly = false;
+            _polling = false;
+            if (!string.IsNullOrEmpty(chord))
+            {
+                var h = Captured;
+                if (h != null) h(chord);
+            }
             return true;
         }
 
@@ -134,9 +212,21 @@ namespace EdgePad
         {
             _active = false;
             _allowModifierOnly = false;
+            _sideSpecific = false;
+            _polling = false;
+            _completed = 1;
             _anyModifier = false;
             _seenCtrl = _seenShift = _seenAlt = _seenWin = false;
+            _seenLCtrl = _seenRCtrl = _seenLShift = _seenRShift = false;
+            _seenLAlt = _seenRAlt = _seenLWin = _seenRWin = false;
             _ctrl = _shift = _alt = _win = false;
+            _lCtrl = _rCtrl = _lShift = _rShift = _lAlt = _rAlt = _lWin = _rWin = false;
+            var pt = _pollThread;
+            _pollThread = null;
+            if (pt != null && pt != Thread.CurrentThread && pt.IsAlive)
+            {
+                try { pt.Join(120); } catch { }
+            }
             // 停止录制 = 连钩子一起卸载。以前只置 _active=false，WH_KEYBOARD_LL 会一直挂到进程退出，
             // 之后全系统每次按键都要走一遍托管回调。下次 Start() 会重新装（EnsureThread 毫秒级）。
             Uninstall();
@@ -210,7 +300,73 @@ namespace EdgePad
         private static void RaiseModifiers()
         {
             var h = Modifiers;
-            if (h != null) h(KeyNames.ModifierText(_ctrl, _shift, _alt, _win));
+            if (h == null) return;
+            h(_sideSpecific
+                ? SideModifierText(_lCtrl, _rCtrl, _lShift, _rShift, _lAlt, _rAlt, _lWin, _rWin)
+                : KeyNames.ModifierText(_ctrl, _shift, _alt, _win));
+        }
+
+        private enum ModKind { None, Ctrl, Shift, Alt, Win }
+
+        private static ModKind KindOf(int vk)
+        {
+            switch (vk)
+            {
+                case 0x11: case 0xA2: case 0xA3: return ModKind.Ctrl;
+                case 0x10: case 0xA0: case 0xA1: return ModKind.Shift;
+                case 0x12: case 0xA4: case 0xA5: return ModKind.Alt;
+                case 0x5B: case 0x5C: return ModKind.Win;
+                default: return ModKind.None;
+            }
+        }
+
+        /// <summary>低级钩子对修饰键有时给通用 VK（0x11/0x10/0x12）有时给具体侧 VK；按 VK + 扫描码/扩展位判左右。</summary>
+        private static bool IsRightSide(int vk, int scanCode, int flags)
+        {
+            switch (vk)
+            {
+                case 0xA3: case 0xA5: case 0xA1: case 0x5C: return true;
+                case 0xA2: case 0xA4: case 0xA0: case 0x5B: return false;
+            }
+            bool extended = (flags & 0x01) != 0;   // LLKHF_EXTENDED
+            if (vk == 0x10) return extended || scanCode == 0x36;   // 右 Shift 扫描码 0x36
+            if (vk == 0x11) return extended;                        // 右 Ctrl 带扩展位
+            if (vk == 0x12) return extended;                        // 右 Alt 带扩展位
+            return false;
+        }
+
+        private static string BuildSideChord(bool lc, bool rc, bool ls, bool rs, bool la, bool ra, bool lw, bool rw)
+        {
+            var sb = new StringBuilder();
+            if (lc) sb.Append("LCtrl+");
+            if (rc) sb.Append("RCtrl+");
+            if (ls) sb.Append("LShift+");
+            if (rs) sb.Append("RShift+");
+            if (la) sb.Append("LAlt+");
+            if (ra) sb.Append("RAlt+");
+            if (lw) sb.Append("LWin+");
+            if (rw) sb.Append("RWin+");
+            return sb.Length > 0 ? sb.ToString(0, sb.Length - 1) : "";
+        }
+
+        private static string SideModifierText(bool lc, bool rc, bool ls, bool rs, bool la, bool ra, bool lw, bool rw)
+        {
+            var sb = new StringBuilder();
+            if (lc) sb.Append("LCtrl ");
+            if (rc) sb.Append("RCtrl ");
+            if (ls) sb.Append("LShift ");
+            if (rs) sb.Append("RShift ");
+            if (la) sb.Append("LAlt ");
+            if (ra) sb.Append("RAlt ");
+            if (lw) sb.Append("LWin ");
+            if (rw) sb.Append("RWin ");
+            return sb.ToString().Trim();
+        }
+
+        private static bool AnyModifierDown()
+        {
+            return _lCtrl || _rCtrl || _lShift || _rShift || _lAlt || _rAlt || _lWin || _rWin
+                || _ctrl || _shift || _alt || _win;
         }
 
         internal static bool IsModifierDown(int vk)
@@ -234,41 +390,39 @@ namespace EdgePad
                 int vk = info.vkCode;
 
                 // 修饰键：只更新状态，不结束录制
-                if (KeyNames.IsModifier(vk))
+                ModKind kind = KindOf(vk);
+                if (kind != ModKind.None)
                 {
                     bool v = isDown;
+                    bool right = IsRightSide(vk, info.scanCode, info.flags);
                     if (v)
                     {
                         _anyModifier = true;
-                        switch (vk)
+                        switch (kind)
                         {
-                            case 0x11: case 0xA2: case 0xA3: _seenCtrl = true; break;
-                            case 0x10: case 0xA0: case 0xA1: _seenShift = true; break;
-                            case 0x12: case 0xA4: case 0xA5: _seenAlt = true; break;
-                            case 0x5B: case 0x5C: _seenWin = true; break;
+                            case ModKind.Ctrl: _seenCtrl = true; if (right) _seenRCtrl = true; else _seenLCtrl = true; break;
+                            case ModKind.Shift: _seenShift = true; if (right) _seenRShift = true; else _seenLShift = true; break;
+                            case ModKind.Alt: _seenAlt = true; if (right) _seenRAlt = true; else _seenLAlt = true; break;
+                            case ModKind.Win: _seenWin = true; if (right) _seenRWin = true; else _seenLWin = true; break;
                         }
                     }
-                    switch (vk)
+                    switch (kind)
                     {
-                        case 0x11: case 0xA2: case 0xA3: _ctrl = v; break;
-                        case 0x10: case 0xA0: case 0xA1: _shift = v; break;
-                        case 0x12: case 0xA4: case 0xA5: _alt = v; break;
-                        case 0x5B: case 0x5C: _win = v; break;
+                        case ModKind.Ctrl: if (right) _rCtrl = v; else _lCtrl = v; _ctrl = _lCtrl || _rCtrl; break;
+                        case ModKind.Shift: if (right) _rShift = v; else _lShift = v; _shift = _lShift || _rShift; break;
+                        case ModKind.Alt: if (right) _rAlt = v; else _lAlt = v; _alt = _lAlt || _rAlt; break;
+                        case ModKind.Win: if (right) _rWin = v; else _lWin = v; _win = _lWin || _rWin; break;
                     }
                     RaiseModifiers();
-                    // 仅修饰键模式：按过修饰键且全部松开时，以当前修饰键组合完成录制（支持 Alt、Ctrl+Alt 等多键组合）。
-                    // 只用钩子事件维护的状态判断，不在低级钩子里查 GetAsyncKeyState（抬键瞬间的物理状态可能尚未更新）。
-                    if (_allowModifierOnly && isUp && _anyModifier
-                        && !(_ctrl || _shift || _alt || _win))
+                    // 仅修饰键模式：按过修饰键且全部松开时，以当前修饰键组合完成录制；
+                    // 侧区分模式输出 LCtrl/RCtrl/LAlt/RAlt 等，通用模式仍输出 Ctrl/Alt 等。
+                    if (_allowModifierOnly && isUp && _anyModifier && !AnyModifierDown())
                     {
-                        string modChord = KeyNames.ModifierChord(_seenCtrl, _seenShift, _seenAlt, _seenWin);
-                        _active = false;
-                        _allowModifierOnly = false;
-                        if (modChord.Length > 0)
-                        {
-                            var hm = Captured;
-                            if (hm != null) hm(modChord);
-                        }
+                        string modChord = _sideSpecific
+                            ? BuildSideChord(_seenLCtrl, _seenRCtrl, _seenLShift, _seenRShift, _seenLAlt, _seenRAlt, _seenLWin, _seenRWin)
+                            : KeyNames.ModifierChord(_seenCtrl, _seenShift, _seenAlt, _seenWin);
+                        if (modChord.Length > 0) TryComplete(modChord);
+                        else _active = false;
                     }
                     return new IntPtr(1);   // 吞掉，别让 Ctrl 漏给系统
                 }
@@ -277,9 +431,19 @@ namespace EdgePad
 
                 if (vk == VK_ESCAPE)
                 {
+                    _completed = 1;
                     _active = false;
+                    _allowModifierOnly = false;
+                    _polling = false;
                     var c = Cancelled;
                     if (c != null) c();
+                    return new IntPtr(1);
+                }
+
+                if (_sideSpecific && vk == 0x86)
+                {
+                    // 标准 Copilot 键由固件发送 Win+Shift+F23，这里整体记作 Copilot
+                    TryComplete("Copilot");
                     return new IntPtr(1);
                 }
 
@@ -290,6 +454,17 @@ namespace EdgePad
                     return new IntPtr(1);
                 }
 
+                if (_sideSpecific)
+                {
+                    bool lc = _lCtrl || Down(0xA2), rc = _rCtrl || Down(0xA3);
+                    bool ls = _lShift || Down(0xA0), rs = _rShift || Down(0xA1);
+                    bool la = _lAlt || Down(0xA4), ra = _rAlt || Down(0xA5);
+                    bool lw = _lWin || Down(0x5B), rw = _rWin || Down(0x5C);
+                    string mods = BuildSideChord(lc, rc, ls, rs, la, ra, lw, rw);
+                    TryComplete(mods.Length > 0 ? mods + "+" + name : name);
+                    return new IntPtr(1);
+                }
+
                 // 同时参考当前修饰键物理态，防止修饰键按下消息被其他钩子吃掉时漏掉 Alt/Ctrl/Shift/Win
                 bool ctrl = _ctrl || Down(0x11) || Down(0xA2) || Down(0xA3);
                 bool shift = _shift || Down(0x10) || Down(0xA0) || Down(0xA1);
@@ -297,9 +472,7 @@ namespace EdgePad
                 bool win = _win || Down(0x5B) || Down(0x5C);
 
                 string chord = KeyNames.Chord(ctrl, shift, alt, win, vk);
-                _active = false;
-                var h2 = Captured;
-                if (h2 != null) h2(chord);
+                TryComplete(chord);
                 return new IntPtr(1);
             }
             catch

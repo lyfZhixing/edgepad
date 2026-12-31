@@ -137,6 +137,12 @@ namespace EdgePad
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr h);
+
+        // 缩放期间临时把系统计时器精度提到 1ms：默认 15.6ms 粒度会让后台缩放线程的轮询/限频
+        // Sleep(1) 实际睡满一个时钟节拍，窗口更新掉到 30~60Hz 且延迟忽大忽小。
+        [DllImport("winmm.dll", EntryPoint = "timeBeginPeriod")] public static extern uint TimeBeginPeriod(uint uPeriod);
+        [DllImport("winmm.dll", EntryPoint = "timeEndPeriod")] public static extern uint TimeEndPeriod(uint uPeriod);
         [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr h, int cmd);
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);

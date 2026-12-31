@@ -1475,6 +1475,45 @@ namespace EdgePad
                     && !DragResizeModifier.IsHeld("none", vk => true)
                     && !DragResizeModifier.IsHeld("alt", vk => false)
                     && !DragResizeModifier.IsHeld("alt", null)
+                    && DragResizeModifier.Normalize("LCtrl") == "LCtrl"
+                    && DragResizeModifier.Normalize("leftctrl") == "LCtrl"
+                    && DragResizeModifier.Normalize("RCtrl") == "RCtrl"
+                    && DragResizeModifier.Normalize("LAlt") == "LAlt"
+                    && DragResizeModifier.Normalize("RightAlt") == "RAlt"
+                    && DragResizeModifier.Normalize("alt+rctrl") == "RCtrl+Alt"
+                    && DragResizeModifier.Normalize("RAlt+LCtrl+Shift") == "LCtrl+Shift+RAlt"
+                    && DragResizeModifier.Normalize("Copilot") == "Copilot"
+                    && DragResizeModifier.Normalize("CopilotKey") == "Copilot"
+                    && DragResizeModifier.Normalize("Win+Shift+F23") == "Copilot"
+                    && DragResizeModifier.Normalize("LWin+LShift+F23") == "Copilot"
+                    && DragResizeModifier.Normalize("F23") == "Copilot"
+                    && DragResizeModifier.Normalize("LCtrl+LCtrl") == "LCtrl"
+                    && DragResizeModifier.DisplayName("LCtrl+Alt") == "左Ctrl+Alt"
+                    && DragResizeModifier.DisplayName("RCtrl+RAlt") == "右Ctrl+右Alt"
+                    && DragResizeModifier.DisplayName("Copilot") == "Copilot键"
+                    && DragResizeModifier.IsHeld("LCtrl", vk => vk == 0xA2)
+                    && !DragResizeModifier.IsHeld("LCtrl", vk => vk == 0xA3)
+                    && DragResizeModifier.IsHeld("RCtrl", vk => vk == 0xA3)
+                    && !DragResizeModifier.IsHeld("RCtrl", vk => vk == 0xA2)
+                    && DragResizeModifier.IsHeld("LAlt", vk => vk == 0xA4)
+                    && !DragResizeModifier.IsHeld("LAlt", vk => vk == 0xA5)
+                    && DragResizeModifier.IsHeld("RAlt", vk => vk == 0xA5)
+                    && !DragResizeModifier.IsHeld("RAlt", vk => vk == 0xA4)
+                    && DragResizeModifier.IsHeld("Ctrl", vk => vk == 0xA3)
+                    && DragResizeModifier.IsHeld("Ctrl", vk => vk == 0xA2)
+                    && DragResizeModifier.IsHeld("Alt", vk => vk == 0xA5)
+                    && DragResizeModifier.IsHeld("LCtrl+RAlt", vk => vk == 0xA2 || vk == 0xA5)
+                    && !DragResizeModifier.IsHeld("LCtrl+RAlt", vk => vk == 0xA3 || vk == 0xA5)
+                    && !DragResizeModifier.IsHeld("LCtrl+RAlt", vk => vk == 0xA2 || vk == 0xA4)
+                    && DragResizeModifier.IsHeld("Copilot", vk => vk == 0x86)
+                    && !DragResizeModifier.IsHeld("Copilot", vk => vk == 0x87)
+                    && DragResizeModifier.UsesCopilot("Copilot")
+                    && DragResizeModifier.UsesCopilot("Win+Shift+F23")
+                    && !DragResizeModifier.UsesCopilot("LCtrl")
+                    && KeyNames.Vk("LCtrl") == 0xA2 && KeyNames.Vk("RCtrl") == 0xA3
+                    && KeyNames.Vk("LAlt") == 0xA4 && KeyNames.Vk("RAlt") == 0xA5
+                    && KeyNames.Vk("Copilot") == 0x86
+                    && KeyNames.Of(0x86) == "F23"
                     && KeyNames.ModifierChord(true, false, true, false) == "Ctrl+Alt"
                     && KeyNames.ModifierChord(false, true, false, true) == "Shift+Win"
                     && KeyNames.ModifierChord(false, false, false, false) == ""
@@ -1511,8 +1550,253 @@ namespace EdgePad
                     && WindowResizeMath.DirectionalEdges(-50, 10) == WindowResizeMath.EdgeLeft
                     && WindowResizeMath.DirectionalEdges(10, 50) == WindowResizeMath.EdgeBottom
                     && WindowResizeMath.DirectionalEdges(10, -50) == WindowResizeMath.EdgeTop
-                    && WindowResizeMath.DirectionalEdges(0, 0) == 0;
+                    && WindowResizeMath.DirectionalEdges(50, 50) == (WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom)
+                    && WindowResizeMath.DirectionalEdges(-50, 50) == (WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeBottom)
+                    && WindowResizeMath.DirectionalEdges(50, -50) == (WindowResizeMath.EdgeRight | WindowResizeMath.EdgeTop)
+                    && WindowResizeMath.DirectionalEdges(-50, -50) == (WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeTop)
+                    && WindowResizeMath.DirectionalEdges(1, 1) == 0
+                    && WindowResizeMath.DirectionalEdges(0, 0) == 0
+                    // 渐进方向：先横向后补纵向 → 追加另一轴形成对角；轻微抖动不追加
+                    && WindowResizeMath.UpdateDirectionalEdges(0, 50, 10) == WindowResizeMath.EdgeRight
+                    && WindowResizeMath.UpdateDirectionalEdges(WindowResizeMath.EdgeRight, 50, 5) == WindowResizeMath.EdgeRight
+                    && WindowResizeMath.UpdateDirectionalEdges(WindowResizeMath.EdgeRight, 50, 30)
+                        == (WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom)
+                    && WindowResizeMath.UpdateDirectionalEdges(WindowResizeMath.EdgeBottom, 50, 50)
+                        == (WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom)
+                    && WindowResizeMath.UpdateDirectionalEdges(WindowResizeMath.EdgeLeft, -50, -50)
+                        == (WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeTop)
+                    && WindowResizeMath.UpdateDirectionalEdges(WindowResizeMath.EdgeRight, 0, 50)
+                        == (WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom);
             }, "边缘/方向判定或缩放夹取结果不正确");
+
+            CheckBool(sb, "窗口缩放不超出屏幕工作区（8 方向锚定夹取）", () =>
+            {
+                int x, y, w, h;
+                // 右下同时拉伸超出工作区右下角 → 右/下边卡在 1000
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom,
+                    100, 100, 600, 400, 500, 500, out x, out y, out w, out h);
+                WindowResizeMath.ClampToWorkArea(ref x, ref y, ref w, ref h,
+                    WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom,
+                    100, 100, 600, 400, 0, 0, 1000, 1000);
+                bool rb = x == 100 && y == 100 && w == 900 && h == 900;
+
+                // 左上同时拉伸超出工作区左上角 → 左边/上边卡在 100，右边锚定不变
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeTop,
+                    100, 100, 600, 400, -500, -500, out x, out y, out w, out h);
+                WindowResizeMath.ClampToWorkArea(ref x, ref y, ref w, ref h,
+                    WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeTop,
+                    100, 100, 600, 400, 0, 0, 1000, 1000);
+                bool lt = x == 0 && y == 0 && w == 700 && h == 500;
+
+                // 只拖右边，工作区右缘 800 → 最大宽度 700
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeRight,
+                    100, 100, 600, 400, 500, 0, out x, out y, out w, out h);
+                WindowResizeMath.ClampToWorkArea(ref x, ref y, ref w, ref h,
+                    WindowResizeMath.EdgeRight, 100, 100, 600, 400, 0, 0, 800, 1000);
+                bool rightOnly = x == 100 && y == 100 && w == 700 && h == 400;
+
+                // 只拖下边，工作区下缘 450 → 最大高度 350，左边/上边位置保持
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeBottom,
+                    100, 100, 600, 400, 0, 500, out x, out y, out w, out h);
+                WindowResizeMath.ClampToWorkArea(ref x, ref y, ref w, ref h,
+                    WindowResizeMath.EdgeBottom, 100, 100, 600, 400, 0, 0, 1000, 450);
+                bool bottomOnly = x == 100 && y == 100 && w == 600 && h == 350;
+
+                // 工作区比最小宽度还窄时保底：不放大到工作区外，也不小于可用工作区
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeRight,
+                    0, 0, 160, 110, 500, 0, out x, out y, out w, out h);
+                WindowResizeMath.ClampToWorkArea(ref x, ref y, ref w, ref h,
+                    WindowResizeMath.EdgeRight, 0, 0, 160, 110, 0, 0, 100, 100);
+                bool tiny = x == 0 && w == 100;
+
+                return rb && lt && rightOnly && bottomOnly && tiny;
+            }, "工作区限制计算不正确");
+
+            // CE1c 手指切换触发调整大小：三指拖动窗口 → 抬到二指保持超过延迟 → 进入缩放；无需按任何按键
+            var fingerResizeTarget = new FakeTarget { CursorX0 = 300, CursorY0 = 300 };
+            CheckBool(sb, "三指拖动抬指保持延迟后切换为调整窗口大小（无需按键）", () =>
+            {
+                long tf = 1000;
+                Play(e =>
+                {
+                    e.Target = fingerResizeTarget;
+                    e.S.WindowDragResizeKey = "none";
+                    e.S.ThreeFingerLiftContinue = true;
+                    e.S.WindowDragResizeFinger2 = true;
+                    e.S.WindowDragResizeFinger2Ms = 200;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tf += 80;      // 起手并过稳定门槛
+                    Feed(e, 3, 900, 600); tf += 10;      // 三指拖动开始
+                    Feed(e, 3, 1080, 600); tf += 10;     // +100px → 窗口 X 100→200（仍在拖动中）
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); tf += 10;   // 抬起一指剩二指，开始计时（t=1100）
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); tf += 250;  // t=1110，保持中（未到 200ms）
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); tf += 10;   // t=1360，已保持 260ms → 切换为缩放
+                    FeedContacts(e, 0, 1170, 600, 1, 1170, 600); tf += 10;   // t=1370 二指右移 +50px → 右边拉宽 600→650
+                    Feed(e, 0, 0, 0);
+                }, null, () => tf);
+                return fingerResizeTarget.SetRects >= 1
+                    && fingerResizeTarget.WinX == 200 && fingerResizeTarget.WinY == 100
+                    && fingerResizeTarget.WinW == 650 && fingerResizeTarget.WinH == 400
+                    && fingerResizeTarget.SnapApplies == 0;
+            }, "缩放=" + fingerResizeTarget.SetRects + " 移动=" + fingerResizeTarget.Moves
+               + " 窗口=(" + fingerResizeTarget.WinX + "," + fingerResizeTarget.WinY + ","
+               + fingerResizeTarget.WinW + "×" + fingerResizeTarget.WinH + ")");
+
+            // CE1d 保持时间不足延迟：仍按普通拖动处理，不会提前进入缩放
+            var fingerShortTarget = new FakeTarget { CursorX0 = 300, CursorY0 = 300 };
+            CheckBool(sb, "抬指保持不足延迟时不进入缩放", () =>
+            {
+                long ts = 1000;
+                Play(e =>
+                {
+                    e.Target = fingerShortTarget;
+                    e.S.WindowDragResizeKey = "none";
+                    e.S.ThreeFingerLiftContinue = true;
+                    e.S.WindowDragResizeFinger2 = true;
+                    e.S.WindowDragResizeFinger2Ms = 300;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); ts += 80;
+                    Feed(e, 3, 900, 600); ts += 10;
+                    Feed(e, 3, 1080, 600); ts += 10;      // 窗口 X 200
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); ts += 10;
+                    FeedContacts(e, 0, 1170, 600, 1, 1170, 600); ts += 100;   // 仅过 100ms 就移动 → 仍是拖动（变 250）
+                    Feed(e, 0, 0, 0);
+                }, null, () => ts);
+                return fingerShortTarget.SetRects == 0
+                    && fingerShortTarget.Moves >= 1
+                    && fingerShortTarget.WinX == 250 && fingerShortTarget.WinW == 600;
+            }, "缩放=" + fingerShortTarget.SetRects + " 移动=" + fingerShortTarget.Moves
+               + " 窗口=(" + fingerShortTarget.WinX + "," + fingerShortTarget.WinW + ")");
+
+            // CE1e 抬指触发时窗口超出屏幕工作区会被夹回界内
+            var resizeBoundsTarget = new FakeTarget { CursorX0 = 695, CursorY0 = 300, WorkRight = 1000, WorkBottom = 1000 };
+            CheckBool(sb, "拖动调整大小不会超出屏幕边界", () =>
+            {
+                long tb = 1000;
+                Play(e =>
+                {
+                    e.Target = resizeBoundsTarget;
+                    e.DragResizeKeyHeld = k => k == "Alt";
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tb += 80;
+                    Feed(e, 3, 900, 600); tb += 10;
+                    Feed(e, 3, 1980, 600); tb += 10;    // +600px 向右拉右边（100+600=700 → 超出 1000）
+                    Feed(e, 0, 0, 0);
+                }, null, () => tb);
+                return resizeBoundsTarget.SetRects >= 1
+                    && resizeBoundsTarget.WinX == 100
+                    && resizeBoundsTarget.WinX + resizeBoundsTarget.WinW == 1000;
+            }, "窗口=(" + resizeBoundsTarget.WinX + "," + resizeBoundsTarget.WinW
+               + ") 右边界=" + (resizeBoundsTarget.WinX + resizeBoundsTarget.WinW));
+
+            // CE1c-2 三指静止保持不动达到设定时间 → 进入缩放（无需按键、无需抬指）
+            var holdStillTarget = new FakeTarget { CursorX0 = 300, CursorY0 = 300 };
+            CheckBool(sb, "三指保持不动达到设定时间后切换为调整窗口大小", () =>
+            {
+                long th = 1000;
+                Play(e =>
+                {
+                    e.Target = holdStillTarget;
+                    e.S.WindowDragResizeKey = "none";
+                    e.S.WindowDragResizeHoldStill = true;
+                    e.S.WindowDragResizeHoldStillMs = 200;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); th += 80;      // 起手并过稳定门槛
+                    Feed(e, 3, 900, 600); th += 10;      // 三指拖动开始
+                    Feed(e, 3, 900, 600); th += 10;      // 开始静止计时
+                    Feed(e, 3, 900, 600); th += 100;     // 静止 10ms：不足 200ms，不进入缩放
+                    Feed(e, 3, 900, 600); th += 110;     // 静止 110ms：仍不足
+                    Feed(e, 3, 900, 600); th += 110;     // 静止 220ms → 进入缩放（基准质心仍是 900）
+                    Feed(e, 3, 1080, 600); th += 10;     // 右移 +100px → 右边拉宽 600→700
+                    Feed(e, 0, 0, 0);
+                }, null, () => th);
+                return holdStillTarget.SetRects >= 1
+                    && holdStillTarget.WinX == 100 && holdStillTarget.WinY == 100
+                    && holdStillTarget.WinW == 700 && holdStillTarget.WinH == 400
+                    && holdStillTarget.SnapApplies == 0;
+            }, "缩放=" + holdStillTarget.SetRects + " 移动=" + holdStillTarget.Moves
+               + " 窗口=(" + holdStillTarget.WinX + "," + holdStillTarget.WinY + ","
+               + holdStillTarget.WinW + "×" + holdStillTarget.WinH + ")");
+
+            // CE1c-3 静止期间发生移动要重新计时，不会因为拖动途中短暂停顿就误进缩放；且三种模式互不串延迟
+            var holdMoveTarget = new FakeTarget { CursorX0 = 300, CursorY0 = 300 };
+            CheckBool(sb, "三指静止中途移动会重置计时且不误进缩放", () =>
+            {
+                long tm = 1000;
+                Play(e =>
+                {
+                    e.Target = holdMoveTarget;
+                    e.S.WindowDragResizeKey = "none";
+                    e.S.WindowDragResizeHoldStill = true;
+                    e.S.WindowDragResizeHoldStillMs = 250;
+                    e.S.WindowDragResizeFinger1 = true;      // 只开剩一指，不应影响三指
+                    e.S.WindowDragResizeFinger1Ms = 50;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tm += 80;
+                    Feed(e, 3, 900, 600); tm += 10;      // 开始拖动
+                    Feed(e, 3, 900, 600); tm += 200;     // 静止 200ms（不足 250）
+                    Feed(e, 3, 1010, 600); tm += 10;     // 移动 110 单位 → 重置计时（同时窗口右移约 61px）
+                    Feed(e, 3, 1010, 600); tm += 100;    // 静止仅 100ms
+                    Feed(e, 0, 0, 0);
+                }, null, () => tm);
+                return holdMoveTarget.SetRects == 0 && holdMoveTarget.Moves >= 1
+                    && holdMoveTarget.WinW == 600;
+            }, "缩放=" + holdMoveTarget.SetRects + " 移动=" + holdMoveTarget.Moves
+               + " 宽=" + holdMoveTarget.WinW);
+
+            // CE1c-4 关闭「三指拖动抬指续拖」时，启用的手指切换仍会临时接管剩余手指并在保持后触发缩放
+            var fingerNoLiftTarget = new FakeTarget { CursorX0 = 300, CursorY0 = 300 };
+            CheckBool(sb, "关闭抬指续拖时手指切换仍能触发调整窗口大小", () =>
+            {
+                long t3 = 1000;
+                Play(e =>
+                {
+                    e.Target = fingerNoLiftTarget;
+                    e.S.WindowDragResizeKey = "none";
+                    e.S.ThreeFingerLiftContinue = false;
+                    e.S.WindowDragResizeFinger2 = true;
+                    e.S.WindowDragResizeFinger2Ms = 150;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); t3 += 80;
+                    Feed(e, 3, 900, 600); t3 += 10;
+                    Feed(e, 3, 1080, 600); t3 += 10;      // 窗口 X 200
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); t3 += 10;   // 剩二指，开始计时（t=1100）
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); t3 += 170;  // 保持 10ms（不足 150）
+                    FeedContacts(e, 0, 1080, 600, 1, 1080, 600); t3 += 10;   // 保持 180ms → 进入缩放（t=1280）
+                    FeedContacts(e, 0, 1170, 600, 1, 1170, 600); t3 += 10;   // +50px → 右边 650
+                    Feed(e, 0, 0, 0);
+                }, null, () => t3);
+                return fingerNoLiftTarget.SetRects >= 1
+                    && fingerNoLiftTarget.WinX == 200 && fingerNoLiftTarget.WinW == 650;
+            }, "缩放=" + fingerNoLiftTarget.SetRects + " 窗口=("
+               + fingerNoLiftTarget.WinX + "," + fingerNoLiftTarget.WinW + ")");
+
+            // CE1c-5 剩一指模式（抬两指）按自己的延迟触发，且不会因未开剩二指而被忽略
+            var fingerOneTarget = new FakeTarget { CursorX0 = 300, CursorY0 = 300 };
+            CheckBool(sb, "抬起两根剩一指保持后切换为调整窗口大小", () =>
+            {
+                long t1 = 1000;
+                Play(e =>
+                {
+                    e.Target = fingerOneTarget;
+                    e.S.WindowDragResizeKey = "none";
+                    e.S.WindowDragResizeFinger2 = false;
+                    e.S.WindowDragResizeFinger1 = true;
+                    e.S.WindowDragResizeFinger1Ms = 120;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); t1 += 80;
+                    Feed(e, 3, 900, 600); t1 += 10;
+                    Feed(e, 3, 1080, 600); t1 += 10;      // 窗口 X 200
+                    FeedContacts(e, 0, 1080, 600); t1 += 10;    // 只剩一指，开始计时（t=1100）
+                    FeedContacts(e, 0, 1080, 600); t1 += 140;   // 保持 10ms（不足 120）
+                    FeedContacts(e, 0, 1080, 600); t1 += 10;    // 保持 150ms ≥ 120 → 进入缩放（t=1250）
+                    FeedContacts(e, 0, 1170, 600); t1 += 10;    // +50px → 右边 650
+                    Feed(e, 0, 0, 0);
+                }, null, () => t1);
+                return fingerOneTarget.SetRects >= 1
+                    && fingerOneTarget.WinX == 200 && fingerOneTarget.WinW == 650;
+            }, "缩放=" + fingerOneTarget.SetRects + " 窗口=("
+               + fingerOneTarget.WinX + "," + fingerOneTarget.WinW + ")");
 
             // CE1 三指拖动窗口 + 按住调整键（默认 Alt）→ 靠近左边缘起拖改为缩放窗口，不移动窗口、不吸附
             var resize3Target = new FakeTarget { CursorX0 = 105, CursorY0 = 300, PendingZone = SnapZone.Right };
@@ -1536,6 +1820,66 @@ namespace EdgePad
             }, "缩放=" + resize3Target.SetRects + " 移动=" + resize3Target.Moves
                + " 窗口=(" + resize3Target.WinX + "," + resize3Target.WinY + ","
                + resize3Target.WinW + "×" + resize3Target.WinH + ") 吸附=" + resize3Target.SnapApplies);
+
+            // CE1b 三指按住调整键从窗口中部起拖：对角方向同时缩放宽高（8 方向），且跳过稳定门槛立即跟手
+            var resizeDiagTarget = new FakeTarget { CursorX0 = 400, CursorY0 = 300 };
+            CheckBool(sb, "三指按住调整键从窗口中部起拖支持对角 8 方向缩放且立即跟手", () =>
+            {
+                long td = 1000;
+                Play(e =>
+                {
+                    e.Target = resizeDiagTarget;
+                    e.DragResizeKeyHeld = k => k == "Alt";
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); td += 10;
+                    Feed(e, 3, 900, 600); td += 10;     // 按住调整键：第 2 帧即开始缩放（不等 70ms 稳定门槛）
+                    Feed(e, 3, 990, 600); td += 10;     // 先向右 +50px（仅右侧生效）
+                    Feed(e, 3, 1080, 727); td += 10;    // 再向右下各 +100px → 右侧+底边同时拉伸
+                    Feed(e, 0, 0, 0);
+                }, null, () => td);
+                return resizeDiagTarget.SetRects >= 1 && resizeDiagTarget.Moves == 0
+                    && resizeDiagTarget.WinX == 100 && resizeDiagTarget.WinY == 100
+                    && resizeDiagTarget.WinW == 700 && resizeDiagTarget.WinH == 500
+                    && resizeDiagTarget.SnapApplies == 0;
+            }, "缩放=" + resizeDiagTarget.SetRects + " 移动=" + resizeDiagTarget.Moves
+               + " 窗口=(" + resizeDiagTarget.WinX + "," + resizeDiagTarget.WinY + ","
+               + resizeDiagTarget.WinW + "×" + resizeDiagTarget.WinH + ") 吸附=" + resizeDiagTarget.SnapApplies);
+
+            CheckBool(sb, "窗口拖动黑名单解析、匹配与默认列表", () =>
+            {
+                var procs = WindowDragBlacklist.ParseEntries(
+                    "StartMenuExperienceHost.exe\r\nmstsc\r\n# 注释\n\nLeagueClient.exe\nmstsc.exe", true);
+                var classes = WindowDragBlacklist.ParseEntries(
+                    "Program Manager|Progman\n*|MultitaskingViewFrame\n|WorkerW\nyui.exe:Yui|YuiWnd\n#32768", false);
+                bool parsed = procs.Count == 3
+                    && procs.Contains("StartMenuExperienceHost") && procs.Contains("mstsc")
+                    && procs.Contains("LeagueClient")
+                    && classes.Contains("Progman") && classes.Contains("MultitaskingViewFrame")
+                    && classes.Contains("WorkerW") && classes.Contains("YuiWnd") && classes.Contains("#32768");
+                bool match = WindowDragBlacklist.Matches("Progman", "explorer", new[] { "mstsc" }, new[] { "Progman" })
+                    && WindowDragBlacklist.Matches("Foo", "mstsc", new[] { "mstsc.exe" }, new string[0])
+                    && WindowDragBlacklist.Matches("Foo", "mstsc", new[] { "mstsc" }, new string[0])
+                    && WindowDragBlacklist.Matches("YuiWnd", "yui", new[] { "yui.exe" }, new[] { "yui.exe:Yui|YuiWnd" })
+                    && !WindowDragBlacklist.Matches("Chrome_WidgetWin_1", "chrome", new[] { "mstsc.exe" }, new[] { "Progman" })
+                    && !WindowDragBlacklist.Matches("Progman", "explorer", new string[0], new string[0]);
+                // 默认设置含 AltSnap 的进程与窗口类黑名单
+                var def = Settings.CreateDefault();
+                bool defaults = def.WindowDragBlacklistProcesses.Contains("StartMenuExperienceHost.exe")
+                    && def.WindowDragBlacklistProcesses.Contains("LeagueClientUxRender.exe")
+                    && def.WindowDragBlacklistProcesses.Contains("Virtual PC.exe")
+                    && def.WindowDragBlacklistClasses.Contains("Shell_TrayWnd")
+                    && def.WindowDragBlacklistClasses.Contains("#32768")
+                    && def.WindowDragBlacklistClasses.Contains("NotifyIconOverflowWindow");
+                // 运行期静态配置切换 + 恢复默认
+                WindowDragBlacklist.Configure(new[] { "mstsc" }, new[] { "MyClass" });
+                bool runtime = WindowDragBlacklist.IsBlocked("MyClass", "notepad")
+                    && WindowDragBlacklist.IsBlocked("Other", "mstsc")
+                    && !WindowDragBlacklist.IsBlocked("Other", "notepad");
+                WindowDragBlacklist.Configure(def);
+                bool reset = WindowDragBlacklist.IsBlocked("Progman", "explorer")
+                    && WindowDragBlacklist.IsBlocked("Foo", "LeagueClient");
+                return parsed && match && defaults && runtime && reset;
+            }, "黑名单解析/匹配/默认列表不正确");
 
             // CE2 未按调整键（配置的是 Ctrl，实际按着 Alt）仍为普通拖动窗口；并确认探针收到的是规范化后的键名
             var noResizeTarget = new FakeTarget { CursorX0 = 105, CursorY0 = 300 };
@@ -1684,6 +2028,12 @@ namespace EdgePad
                 var s1 = Settings.CreateDefault();
                 s1.WindowDragResizeKey = " ctrl + alt ";
                 s1.ThreeFingerLiftContinue = false;
+                s1.WindowDragResizeFinger2 = true;
+                s1.WindowDragResizeFinger2Ms = 220;
+                s1.WindowDragResizeFinger1 = true;
+                s1.WindowDragResizeFinger1Ms = 480;
+                s1.WindowDragResizeHoldStill = true;
+                s1.WindowDragResizeHoldStillMs = 700;
                 s1.VideoAutoEnable = true;
                 s1.VideoAutoRules = new List<VideoAutoRule>
                 {
@@ -1697,6 +2047,9 @@ namespace EdgePad
                 var s2 = Settings.CreateDefault();
                 parsed.ApplyTo(s2);
                 bool roundTrip = s2.WindowDragResizeKey == "Ctrl+Alt" && !s2.ThreeFingerLiftContinue
+                    && s2.WindowDragResizeFinger2 && s2.WindowDragResizeFinger2Ms == 220
+                    && s2.WindowDragResizeFinger1 && s2.WindowDragResizeFinger1Ms == 480
+                    && s2.WindowDragResizeHoldStill && s2.WindowDragResizeHoldStillMs == 700
                     && s2.Get("L.tap2") != null && s2.Get("L.tap2").Kind == "mouse"
                     && s2.Get("L.tap2").Value == "leftdouble"
                     && s2.VideoAutoEnable && s2.VideoAutoRules != null && s2.VideoAutoRules.Count == 2
@@ -3756,6 +4109,61 @@ namespace EdgePad
                 return mouseSilent && tapSounds && restSilent && pressDownSounds && lateSilent && tagged;
             }, "点击音没有把触控板和物理鼠标分开（含按板物理键发声）");
 
+            CheckBool(sb, "防误触区内的误触不会让物理鼠标点击响触摸板点击音", () =>
+            {
+                bool was = ClickSound.Enabled;
+                ClickSound.Enabled = true;
+
+                // 1. 手指落在默认右下防误触区（0.9, 0.9）并抬起，随后物理鼠标点击 → 不响
+                long tp = 5000;
+                Play(e =>
+                {
+                    e.S.PalmGuard = true;
+                    ClickSound.ResetForTest();
+                    Feed(e, 1, (int)(0.90 * MAX_X), (int)(0.90 * MAX_Y)); tp += 20;
+                    Feed(e, 1, (int)(0.90 * MAX_X), (int)(0.90 * MAX_Y)); tp += 20;
+                    Feed(e, 0, 0, 0); tp += 60;
+                    ClickSound.OnButtonDown(tp, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                }, null, () => tp);
+                bool palmSilent = ClickSound.Plays == 0;
+
+                // 2. 正常区域轻点后仍应发声
+                long tn = 9000;
+                Play(e =>
+                {
+                    e.S.PalmGuard = true;
+                    ClickSound.ResetForTest();
+                    Feed(e, 1, 900, 600); tn += 30;
+                    Feed(e, 0, 0, 0); tn += 30;
+                    ClickSound.OnButtonDown(tn, IntPtr.Zero, ClickSound.MsgLeft, 100, 100);
+                }, null, () => tn);
+                bool normalSounds = ClickSound.Plays == 1 && ClickSound.LastSound == "left";
+
+                ClickSound.Enabled = was;
+                return palmSilent && normalSounds;
+            }, "防误触区点击音判定不正确");
+
+            CheckBool(sb, "不同提示音峰值响度已统一（避免忽大忽小）", () =>
+            {
+                Func<byte[], int> peak = w =>
+                {
+                    int pk = 0;
+                    for (int i = 44; i < w.Length - 1; i += 2)
+                    {
+                        short s = (short)(w[i] | (w[i + 1] << 8));
+                        int a = s < 0 ? -s : s;
+                        if (a > pk) pk = a;
+                    }
+                    return pk;
+                };
+                int a = peak(SoundFx.RenderForTest("tap"));
+                int b = peak(SoundFx.RenderForTest("radialclose"));
+                int c = peak(SoundFx.RenderForTest("clickleft"));
+                int mx = Math.Max(a, Math.Max(b, c));
+                int mn = Math.Min(a, Math.Min(b, c));
+                return mn > 5000 && mx <= (int)(mn * 1.06);
+            }, "提示音峰值响度不一致");
+
             sb.AppendLine();
             sb.AppendLine("结果：通过 " + _pass + " 项，失败 " + _fail + " 项");
 
@@ -3837,6 +4245,18 @@ namespace EdgePad
                 y = 0;
                 width = ScreenWidth;
                 height = ScreenHeight;
+                return true;
+            }
+
+            public int WorkLeft = 0, WorkTop = 0, WorkRight = 1000, WorkBottom = 1000;
+            public bool HasWorkArea = true;
+
+            public bool TryGetWorkArea(IntPtr hwnd, out int x, out int y, out int width, out int height)
+            {
+                if (!HasWorkArea) { x = 0; y = 0; width = ScreenWidth; height = ScreenHeight; return false; }
+                x = WorkLeft; y = WorkTop;
+                width = Math.Max(1, WorkRight - WorkLeft);
+                height = Math.Max(1, WorkBottom - WorkTop);
                 return true;
             }
 

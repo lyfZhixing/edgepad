@@ -30,11 +30,20 @@ namespace EdgePad
             for (int i = 0; i < 10; i++) Add(((char)('0' + i)).ToString(), (ushort)(0x30 + i));
             for (int i = 1; i <= 24; i++) Add("F" + i, (ushort)(0x70 + i - 1));
 
-            // 修饰键（左右不分：SendInput 发左修饰键即可，系统会归一）
+            // 通用修饰键（左右不分：SendInput 发左修饰键即可，系统会归一）
             Add("Ctrl", 0x11); Add("Control", 0x11);
             Add("Shift", 0x10);
             Add("Alt", 0x12); Add("Menu", 0x12);
             Add("Win", 0x5B); Add("Windows", 0x5B); Add("LWin", 0x5B); Add("RWin", 0x5C);
+
+            // 区分左右侧的修饰键与 Copilot 键（F23）：用于需要“只认左/右 Ctrl、Alt”的配置（如窗口拖动调整键）
+            Add("LCtrl", 0xA2); Add("LeftCtrl", 0xA2); Add("LControl", 0xA2); Add("LeftControl", 0xA2);
+            Add("RCtrl", 0xA3); Add("RightCtrl", 0xA3); Add("RControl", 0xA3); Add("RightControl", 0xA3);
+            Add("LShift", 0xA0); Add("LeftShift", 0xA0);
+            Add("RShift", 0xA1); Add("RightShift", 0xA1);
+            Add("LAlt", 0xA4); Add("LeftAlt", 0xA4); Add("LMenu", 0xA4);
+            Add("RAlt", 0xA5); Add("RightAlt", 0xA5); Add("RMenu", 0xA5);
+            Add("Copilot", 0x86); Add("CopilotKey", 0x86);   // 标准 Copilot 键固件发送 Win+Shift+F23
 
             // 编辑与导航
             Add("Tab", 0x09);

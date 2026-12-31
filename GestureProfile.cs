@@ -66,6 +66,12 @@ namespace EdgePad
         public int TypingQuietMs { get; set; } = 400;
         public double DragGain { get; set; } = 1.0;
         public string WindowDragResizeKey { get; set; } = "Alt";
+        public bool WindowDragResizeFinger2 { get; set; }
+        public bool WindowDragResizeFinger1 { get; set; }
+        public bool WindowDragResizeHoldStill { get; set; }
+        public int WindowDragResizeFinger2Ms { get; set; } = 300;
+        public int WindowDragResizeFinger1Ms { get; set; } = 300;
+        public int WindowDragResizeHoldStillMs { get; set; } = 600;
         public bool ThreeFingerLiftContinue { get; set; } = true;
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
@@ -121,6 +127,12 @@ namespace EdgePad
             p.TypingQuietMs = s.TypingQuietMs;
             p.DragGain = s.DragGain;
             p.WindowDragResizeKey = DragResizeModifier.Normalize(s.WindowDragResizeKey);
+            p.WindowDragResizeFinger2 = s.WindowDragResizeFinger2;
+            p.WindowDragResizeFinger1 = s.WindowDragResizeFinger1;
+            p.WindowDragResizeHoldStill = s.WindowDragResizeHoldStill;
+            p.WindowDragResizeFinger2Ms = ClampInt(s.WindowDragResizeFinger2Ms > 0 ? s.WindowDragResizeFinger2Ms : 300, 50, 3000);
+            p.WindowDragResizeFinger1Ms = ClampInt(s.WindowDragResizeFinger1Ms > 0 ? s.WindowDragResizeFinger1Ms : 300, 50, 3000);
+            p.WindowDragResizeHoldStillMs = ClampInt(s.WindowDragResizeHoldStillMs > 0 ? s.WindowDragResizeHoldStillMs : 600, 50, 3000);
             p.ThreeFingerLiftContinue = s.ThreeFingerLiftContinue;
             p.Radial = s.Radial != null ? s.Radial.Clone() : RadialSettings.CreateDefault();
             p.SceneProfiles = CopySceneProfiles(s.SceneProfiles);
@@ -267,6 +279,12 @@ namespace EdgePad
             s.TypingQuietMs = ClampInt(TypingQuietMs, 0, 5000);
             s.DragGain = Clamp(DragGain, 0.2, 3.0);
             s.WindowDragResizeKey = DragResizeModifier.Normalize(WindowDragResizeKey);
+            s.WindowDragResizeFinger2 = WindowDragResizeFinger2;
+            s.WindowDragResizeFinger1 = WindowDragResizeFinger1;
+            s.WindowDragResizeHoldStill = WindowDragResizeHoldStill;
+            s.WindowDragResizeFinger2Ms = ClampInt(WindowDragResizeFinger2Ms > 0 ? WindowDragResizeFinger2Ms : 300, 50, 3000);
+            s.WindowDragResizeFinger1Ms = ClampInt(WindowDragResizeFinger1Ms > 0 ? WindowDragResizeFinger1Ms : 300, 50, 3000);
+            s.WindowDragResizeHoldStillMs = ClampInt(WindowDragResizeHoldStillMs > 0 ? WindowDragResizeHoldStillMs : 600, 50, 3000);
             s.ThreeFingerLiftContinue = ThreeFingerLiftContinue;
         }
 
@@ -411,6 +429,12 @@ namespace EdgePad
             merged.TypingQuietMs = Pick(local.TypingQuietMs, remote.TypingQuietMs, defaults.TypingQuietMs);
             merged.DragGain = Pick(local.DragGain, remote.DragGain, defaults.DragGain);
             merged.WindowDragResizeKey = Pick(local.WindowDragResizeKey, remote.WindowDragResizeKey, defaults.WindowDragResizeKey);
+            merged.WindowDragResizeFinger2 = Pick(local.WindowDragResizeFinger2, remote.WindowDragResizeFinger2, defaults.WindowDragResizeFinger2);
+            merged.WindowDragResizeFinger1 = Pick(local.WindowDragResizeFinger1, remote.WindowDragResizeFinger1, defaults.WindowDragResizeFinger1);
+            merged.WindowDragResizeHoldStill = Pick(local.WindowDragResizeHoldStill, remote.WindowDragResizeHoldStill, defaults.WindowDragResizeHoldStill);
+            merged.WindowDragResizeFinger2Ms = Pick(local.WindowDragResizeFinger2Ms, remote.WindowDragResizeFinger2Ms, defaults.WindowDragResizeFinger2Ms);
+            merged.WindowDragResizeFinger1Ms = Pick(local.WindowDragResizeFinger1Ms, remote.WindowDragResizeFinger1Ms, defaults.WindowDragResizeFinger1Ms);
+            merged.WindowDragResizeHoldStillMs = Pick(local.WindowDragResizeHoldStillMs, remote.WindowDragResizeHoldStillMs, defaults.WindowDragResizeHoldStillMs);
             merged.ThreeFingerLiftContinue = Pick(local.ThreeFingerLiftContinue, remote.ThreeFingerLiftContinue, defaults.ThreeFingerLiftContinue);
 
             merged.SavedAt = DateTime.UtcNow;

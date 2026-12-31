@@ -255,6 +255,15 @@ namespace EdgePad
         public int ScrollStep { get; set; } = 40;
         public double DragGain { get; set; } = 1.0;
         public string WindowDragResizeKey { get; set; } = "Alt"; // 自定义按键/组合键（如 Alt、Ctrl+Alt、Ctrl+Shift+F6）；none=停用。按住它触发拖动窗口手势 = 调整窗口大小
+        public bool WindowDragResizeFinger2 { get; set; }       // 三指拖动时抬起一根手指（剩二指）保持一段时间后切换为调整窗口大小
+        public bool WindowDragResizeFinger1 { get; set; }       // 三指拖动时抬起两根手指（剩一指）保持一段时间后切换为调整窗口大小
+        public bool WindowDragResizeHoldStill { get; set; }     // 三指拖动时保持不动（三指停在窗口上）一段时间后切换为调整窗口大小
+        public int WindowDragResizeFinger2Ms { get; set; } = 300;        // 剩二指保持多久后进入调整大小（50~3000ms）
+        public int WindowDragResizeFinger1Ms { get; set; } = 300;        // 剩一指保持多久后进入调整大小（50~3000ms）
+        public int WindowDragResizeHoldStillMs { get; set; } = 600;      // 三指静止保持多久后进入调整大小（50~3000ms）
+        public int WindowDragResizeFingerDelayMs { get; set; }           // 旧版共用延迟（仅兼容旧配置加载时迁移到上面两项，UI 不再使用）
+        public List<string> WindowDragBlacklistProcesses { get; set; } = WindowDragBlacklist.DefaultProcesses(); // 窗口拖动/调整进程黑名单（不含 .exe 也按程序名匹配）
+        public List<string> WindowDragBlacklistClasses { get; set; } = WindowDragBlacklist.DefaultClasses(); // 窗口拖动/调整窗口类黑名单（可粘贴 AltSnap 「标题|类名」）
         public bool ThreeFingerLiftContinue { get; set; } = true; // 三指拖动触发后抬起一两根手指仍继续拖动（三指全部抬起才结束）
         public bool SnapEdges { get; set; } = true;
         public string LastTab { get; set; } = "edge";
@@ -659,6 +668,18 @@ namespace EdgePad
             // 所有分步迁移跑完后统一升到当前版本号
             if (s.Schema < 9) s.Schema = 9;
             s.WindowDragResizeKey = DragResizeModifier.Normalize(s.WindowDragResizeKey);
+            int legacyDelay = s.WindowDragResizeFingerDelayMs;
+            if (s.WindowDragResizeFinger2Ms <= 0) s.WindowDragResizeFinger2Ms = legacyDelay > 0 ? legacyDelay : 300;
+            if (s.WindowDragResizeFinger1Ms <= 0) s.WindowDragResizeFinger1Ms = legacyDelay > 0 ? legacyDelay : 300;
+            if (s.WindowDragResizeHoldStillMs <= 0) s.WindowDragResizeHoldStillMs = 600;
+            s.WindowDragResizeFinger2Ms = Math.Max(50, Math.Min(3000, s.WindowDragResizeFinger2Ms));
+            s.WindowDragResizeFinger1Ms = Math.Max(50, Math.Min(3000, s.WindowDragResizeFinger1Ms));
+            s.WindowDragResizeHoldStillMs = Math.Max(50, Math.Min(3000, s.WindowDragResizeHoldStillMs));
+            s.WindowDragResizeFingerDelayMs = 0;
+            s.WindowDragBlacklistProcesses = WindowDragBlacklist.NormalizeList(
+                s.WindowDragBlacklistProcesses ?? WindowDragBlacklist.DefaultProcesses());
+            s.WindowDragBlacklistClasses = WindowDragBlacklist.NormalizeList(
+                s.WindowDragBlacklistClasses ?? WindowDragBlacklist.DefaultClasses());
 
             if (s.ProfileSavedAt == default(DateTime))
             {

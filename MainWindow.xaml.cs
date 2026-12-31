@@ -7,6 +7,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -262,10 +263,30 @@ namespace EdgePad
             ChkThreeLift.Unchecked += OnThreeLiftChanged;
             BtnDragResizeKey.Click += OnDragResizeKeyClick;
             BtnDragResizeClear.Click += OnDragResizeKeyClear;
+            ChkResizeFinger2.Checked += OnResizeFingerChanged;
+            ChkResizeFinger2.Unchecked += OnResizeFingerChanged;
+            ChkResizeFinger1.Checked += OnResizeFingerChanged;
+            ChkResizeFinger1.Unchecked += OnResizeFingerChanged;
+            ChkResizeHoldStill.Checked += OnResizeFingerChanged;
+            ChkResizeHoldStill.Unchecked += OnResizeFingerChanged;
+            foreach (var tb in new[] { TxtResizeFinger2Ms, TxtResizeFinger1Ms, TxtResizeHoldStillMs })
+            {
+                tb.LostFocus += (s, e) => CommitResizeFingerDelays();
+                tb.KeyDown += (s, e) =>
+                {
+                    if (e.Key == Key.Enter) { CommitResizeFingerDelays(); BtnDragResizeKey.Focus(); e.Handled = true; }
+                };
+            }
+            TxtDragBlacklistProcs.LostFocus += OnDragBlacklistChanged;
+            TxtDragBlacklistClasses.LostFocus += OnDragBlacklistChanged;
+            BtnPickBlacklistProc.Click += OnPickBlacklistProc;
+            BtnResetBlacklist.Click += OnResetBlacklist;
             HotkeyCapture.Captured += OnResizeKeyCaptured;
             HotkeyCapture.Cancelled += OnResizeKeyCancelled;
             HotkeyCapture.Modifiers += OnResizeKeyModifiers;
-            Deactivated += (s, e) => { if (_resizeKeyRecording) CancelDragResizeKeyRecording(); };
+            // 注意：不再在窗口失焦时立即取消录制。按 Fn/多媒体键时部分笔记本会弹出 OSD 或切换焦点，
+            // 导致主窗口短暂 Deactivated，之前会把正在进行的录制直接取消（表现为按任何键都"无反应"）。
+            // 录制仍由 10 秒超时、Esc、点击按钮、切页/最小化托盘/关闭窗口负责收尾。
             ChkPalm.Checked += OnPalmChanged;
             ChkPalm.Unchecked += OnPalmChanged;
             ChkNoClick.Checked += OnNoClickChanged;
@@ -334,6 +355,7 @@ namespace EdgePad
             if (_hwnd != null) _hwnd.AddHook(WndProc);
             SyncNumpadHotkey();
             SyncAbsTouchHotkey();
+            SyncCopilotGuard();
 
             int dark = 1;
             Native.DwmSetWindowAttribute(helper.Handle, 20, ref dark, 4);
@@ -665,6 +687,34 @@ namespace EdgePad
                 Native.UnregisterHotKey(_mainHwnd, HOTKEY_NUMPAD);
                 _numpadHotkeyRegistered = false;
                 LogTrace("已注销数字小键盘全局热键 Alt+N");
+            }
+        }
+
+        /// <summary>
+        /// 调整键用到 Copilot 键时启用拦截守卫：吞掉固件发出的 F23 并补发未分配键，
+        /// 防止按住 Copilot 做缩放手势时系统拉起 Copilot 或松开 Win 弹出开始菜单。其它配置下不装任何键盘钩子。
+        /// </summary>
+        private void SyncCopilotGuard()
+        {
+            bool want = _engine != null && _engine.S != null && _engine.S.Enabled
+                        && DragResizeModifier.UsesCopilot(_engine.S.WindowDragResizeKey);
+            try
+            {
+                if (want && !CopilotGuard.Active)
+                {
+                    bool ok = CopilotGuard.Start();
+                    LogTrace(ok ? "Copilot 键拦截已启用（吞掉 F23，不拉系统 Copilot）"
+                                : "Copilot 键拦截启动失败（按 Copilot 仍可作调整键，但系统 Copilot 可能同时响应）");
+                }
+                else if (!want && CopilotGuard.Active)
+                {
+                    CopilotGuard.Stop();
+                    LogTrace("Copilot 键拦截已停用");
+                }
+            }
+            catch (Exception ex)
+            {
+                LogTrace("Copilot 键拦截异常：" + ex.Message);
             }
         }
 
@@ -1353,6 +1403,7 @@ namespace EdgePad
                 }
             }
             catch { }
+            try { CopilotGuard.Stop(); } catch { }
             try { if (_magnifier != null) { _magnifier.Dispose(); _magnifier = null; } } catch { }
             try { ClickSuppressor.Uninstall(); } catch { }
             try { MouseAction.ReleaseHeld(); } catch { }
@@ -1819,6 +1870,17 @@ namespace EdgePad
             ChkFreeze.IsChecked = _engine.S.FreezeCursor;
             ChkSnap.IsChecked = _engine.S.SnapEdges;
             ChkThreeLift.IsChecked = _engine.S.ThreeFingerLiftContinue;
+            ChkResizeFinger2.IsChecked = _engine.S.WindowDragResizeFinger2;
+            ChkResizeFinger1.IsChecked = _engine.S.WindowDragResizeFinger1;
+            ChkResizeHoldStill.IsChecked = _engine.S.WindowDragResizeHoldStill;
+            TxtResizeFinger2Ms.Text = _engine.S.WindowDragResizeFinger2Ms.ToString();
+            TxtResizeFinger1Ms.Text = _engine.S.WindowDragResizeFinger1Ms.ToString();
+            TxtResizeHoldStillMs.Text = _engine.S.WindowDragResizeHoldStillMs.ToString();
+            TxtDragBlacklistProcs.Text = string.Join(Environment.NewLine,
+                _engine.S.WindowDragBlacklistProcesses ?? new List<string>());
+            TxtDragBlacklistClasses.Text = string.Join(Environment.NewLine,
+                _engine.S.WindowDragBlacklistClasses ?? new List<string>());
+            WindowDragBlacklist.Configure(_engine.S);
             UpdateDragResizeKeyUi();
             ChkNoClick.IsChecked = _engine.S.SuppressEdgeTapClick;
             ChkShakeCursor.IsChecked = _engine.S.ShakeCursor;
@@ -1843,6 +1905,7 @@ namespace EdgePad
             Pad.VideoImmersive = _engine.S.VideoImmersive;
             SyncNumpadHotkey();
             SyncAbsTouchHotkey();
+            SyncCopilotGuard();
             SyncPadToEditingScope();
             ChkPalm.IsChecked = _engine.S.PalmGuard;
             RebuildPalmZonesUi();
@@ -1964,6 +2027,7 @@ namespace EdgePad
             _engine.S.Enabled = ChkEnabled.IsChecked == true;
             if (!_engine.S.Enabled) _engine.Reset();
             UpdateTrayState();
+            SyncCopilotGuard();
         }
 
         private void OnFreezeChanged(object sender, RoutedEventArgs e)
@@ -1983,6 +2047,87 @@ namespace EdgePad
             if (_applying) return;
             _engine.S.ThreeFingerLiftContinue = ChkThreeLift.IsChecked == true;
             _engine.S.Save();
+        }
+
+        private void OnResizeFingerChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            _engine.S.WindowDragResizeFinger2 = ChkResizeFinger2.IsChecked == true;
+            _engine.S.WindowDragResizeFinger1 = ChkResizeFinger1.IsChecked == true;
+            _engine.S.WindowDragResizeHoldStill = ChkResizeHoldStill.IsChecked == true;
+            _engine.S.Save();
+            LogTrace("手指切换/静止调整窗口：剩二指=" + _engine.S.WindowDragResizeFinger2
+                + "(" + _engine.S.WindowDragResizeFinger2Ms + "ms)"
+                + " 剩一指=" + _engine.S.WindowDragResizeFinger1
+                + "(" + _engine.S.WindowDragResizeFinger1Ms + "ms)"
+                + " 三指静止=" + _engine.S.WindowDragResizeHoldStill
+                + "(" + _engine.S.WindowDragResizeHoldStillMs + "ms)");
+        }
+
+        private void CommitResizeFingerDelays()
+        {
+            if (_applying) return;
+            bool changed = false;
+            int v2 = ParseDelayBox(TxtResizeFinger2Ms, _engine.S.WindowDragResizeFinger2Ms);
+            int v1 = ParseDelayBox(TxtResizeFinger1Ms, _engine.S.WindowDragResizeFinger1Ms);
+            int vh = ParseDelayBox(TxtResizeHoldStillMs, _engine.S.WindowDragResizeHoldStillMs);
+            if (v2 != _engine.S.WindowDragResizeFinger2Ms) { _engine.S.WindowDragResizeFinger2Ms = v2; changed = true; }
+            if (v1 != _engine.S.WindowDragResizeFinger1Ms) { _engine.S.WindowDragResizeFinger1Ms = v1; changed = true; }
+            if (vh != _engine.S.WindowDragResizeHoldStillMs) { _engine.S.WindowDragResizeHoldStillMs = vh; changed = true; }
+            if (changed)
+            {
+                _engine.S.Save();
+                LogTrace("手指切换/静止调整延迟：剩二指=" + v2 + "ms 剩一指=" + v1 + "ms 三指静止=" + vh + "ms");
+            }
+        }
+
+        private int ParseDelayBox(TextBox box, int current)
+        {
+            int v;
+            if (!int.TryParse((box.Text ?? "").Trim(), out v))
+                v = current;
+            if (v <= 0) v = current;
+            v = Math.Max(50, Math.Min(3000, v));
+            box.Text = v.ToString();
+            return v;
+        }
+
+        private void OnDragBlacklistChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            var procs = WindowDragBlacklist.ParseEntries(TxtDragBlacklistProcs.Text, true);
+            var classes = WindowDragBlacklist.ParseEntries(TxtDragBlacklistClasses.Text, false);
+            _engine.S.WindowDragBlacklistProcesses = procs;
+            _engine.S.WindowDragBlacklistClasses = classes;
+            WindowDragBlacklist.Configure(_engine.S);
+            _engine.S.Save();
+            LogTrace("窗口拖动黑名单已更新：进程 " + procs.Count + " 项，窗口类 " + classes.Count + " 项");
+        }
+
+        private void OnPickBlacklistProc(object sender, RoutedEventArgs e)
+        {
+            string pickedProc, pickedFriendly;
+            if (!TryPickApplication(out pickedProc, out pickedFriendly)) return;
+            var one = WindowDragBlacklist.ParseEntries(pickedProc, true);
+            if (one.Count == 0) return;
+            var procs = WindowDragBlacklist.ParseEntries(TxtDragBlacklistProcs.Text, true);
+            if (procs.Exists(x => string.Equals(x, one[0], StringComparison.OrdinalIgnoreCase)))
+            {
+                OnNotify("黑名单中已有该程序：" + one[0]);
+                return;
+            }
+            procs.Add(one[0]);
+            TxtDragBlacklistProcs.Text = string.Join(Environment.NewLine, procs);
+            OnDragBlacklistChanged(TxtDragBlacklistProcs, null);
+            OnNotify("已加入窗口拖动黑名单：" + (string.IsNullOrEmpty(pickedFriendly) ? one[0] : pickedFriendly + "（" + one[0] + "）"));
+        }
+
+        private void OnResetBlacklist(object sender, RoutedEventArgs e)
+        {
+            TxtDragBlacklistProcs.Text = string.Join(Environment.NewLine, WindowDragBlacklist.DefaultProcesses());
+            TxtDragBlacklistClasses.Text = string.Join(Environment.NewLine, WindowDragBlacklist.DefaultClasses());
+            OnDragBlacklistChanged(TxtDragBlacklistClasses, null);
+            OnNotify("已恢复默认的窗口拖动黑名单");
         }
 
         // ===== 窗口拖动调整键：自定义按键/组合键（用系统低级键盘钩子录制，支持纯修饰键组合） =====
@@ -2022,7 +2167,8 @@ namespace EdgePad
             }
             _resizeKeyTimer.Stop();
             // allowModifierOnly=true：只按修饰键（如 Alt、Ctrl+Alt）松开即可完成录制
-            if (!HotkeyCapture.Start(true))
+            // sideSpecific=true：区分左/右 Ctrl、Alt、Shift，并把 Copilot 键记作 Copilot
+            if (!HotkeyCapture.Start(true, true))
             {
                 _resizeKeyRecording = false;
                 UpdateDragResizeKeyUi();
@@ -2078,6 +2224,7 @@ namespace EdgePad
                 _engine.S.WindowDragResizeKey = norm;
                 _engine.S.Save();
                 UpdateDragResizeKeyUi();
+                SyncCopilotGuard();
                 LogTrace("窗口拖动调整键 = " + norm);
                 OnNotify("窗口拖动调整键已设为「" + DragResizeModifier.DisplayName(norm) + "」");
             }));
@@ -2101,6 +2248,7 @@ namespace EdgePad
             _engine.S.WindowDragResizeKey = DragResizeModifier.None;
             _engine.S.Save();
             UpdateDragResizeKeyUi();
+            SyncCopilotGuard();
             LogTrace("窗口拖动调整键已停用");
             OnNotify("已停用窗口拖动调整键");
         }
@@ -5018,9 +5166,12 @@ namespace EdgePad
                 BindingsPanel.Children.Add(b);
             };
 
-            addTip("持久软混音音频引擎", "采用后台 waveOut 持久流并在落指时提前唤醒声卡功放，消除首声被吞与频繁开关流导致的时响时不响；空闲 12 秒自动释放不阻休眠。");
+            addTip("持久软混音音频引擎", "采用后台 waveOut 持久流并在落指时提前唤醒声卡功放，消除首声被吞与频繁开关流导致的时响时不响；所有音效峰值统一归一化，多声重叠时软限幅避免突然变响/破音。走系统默认输出设备，因此会随系统音量与音量合成器里 EdgePad 的音量成比例变化。");
             addTip("圆盘专属 6 态音效", "开启「手势与圆盘提示音」后，圆盘呼出、划过一级扇区、进入外环二级子项、退回中心区、执行确认与取消收起均有独立音色反馈。");
-            addTip("防误触与物理打字识别", "仅真实物理键盘会触发打字防误触，程序自身注入的音量/快捷键不再打断边缘滑动与光标冻结。");
+            addTip("防误触与物理打字识别", "仅真实物理键盘会触发打字防误触，程序自身注入的音量/快捷键不再打断边缘滑动与光标冻结；手误触防误触区时既不触发手势，也不会让物理鼠标点击误响触摸板点击音。");
+            addTip("窗口缩放跟手与不越界", "缩放由后台线程「单帧在途 + 确认 + 限频」投递，目标窗口应用上一帧后才发下一帧并只保留最新矩形：消息不堆积、白块黑块消失、延迟不随拖动时长累积；缩放结果按生效边锚定夹在当前显示器工作区内，不会拖出屏幕。");
+            addTip("手指切换 / 静止触发调整窗口", "三指拖动时可分别设置：抬起一根剩二指、抬起两根剩一指、或三指保持不动，各自保持设定毫秒后进入调整窗口大小，可与调整键并用；与「三指拖动抬指续拖」联动，详情见左侧设置说明。");
+            addTip("窗口拖动/调整黑名单", "默认内置 AltSnap 的进程与窗口类黑名单（开始菜单、搜索、远程桌面、屏幕键盘、虚拟机、LOL 客户端、任务栏、任务视图、Alt-Tab、音量条、右键菜单、托盘溢出等），可在左列文本框增删，或点「拾取程序」十字准星选取窗口直接加入进程黑名单。");
         }
 
         private void BuildSyncInspector(Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)

@@ -208,21 +208,21 @@ namespace EdgePad
         {
             switch (kind)
             {
-                case "tap": return EncodeWav(BuildTapSamples());
-                case "tick": return EncodeWav(BuildTickSamples());
-                case "done": return EncodeWav(BuildDoneSamples());
-                case "deny": return EncodeWav(BuildDenySamples());
-                case "clickleft": return EncodeWav(BuildClickLeftSamples());
-                case "clickdouble": return EncodeWav(BuildClickDoubleSamples());
-                case "clickright": return EncodeWav(BuildClickRightSamples());
-                case "on": return EncodeWav(BuildOnSamples());
-                case "off": return EncodeWav(BuildOffSamples());
-                case "radialopen": return EncodeWav(BuildRadialOpenSamples());
-                case "radialclose": return EncodeWav(BuildRadialCloseSamples());
-                case "radialhover": return EncodeWav(BuildRadialHoverSamples());
-                case "radialsub": return EncodeWav(BuildRadialSubSamples());
-                case "radialback": return EncodeWav(BuildRadialBackSamples());
-                case "radialconfirm": return EncodeWav(BuildRadialConfirmSamples());
+                case "tap": return EncodeWav(BuildNorm(BuildTapSamples));
+                case "tick": return EncodeWav(BuildNorm(BuildTickSamples));
+                case "done": return EncodeWav(BuildNorm(BuildDoneSamples));
+                case "deny": return EncodeWav(BuildNorm(BuildDenySamples));
+                case "clickleft": return EncodeWav(BuildNorm(BuildClickLeftSamples));
+                case "clickdouble": return EncodeWav(BuildNorm(BuildClickDoubleSamples));
+                case "clickright": return EncodeWav(BuildNorm(BuildClickRightSamples));
+                case "on": return EncodeWav(BuildNorm(BuildOnSamples));
+                case "off": return EncodeWav(BuildNorm(BuildOffSamples));
+                case "radialopen": return EncodeWav(BuildNorm(BuildRadialOpenSamples));
+                case "radialclose": return EncodeWav(BuildNorm(BuildRadialCloseSamples));
+                case "radialhover": return EncodeWav(BuildNorm(BuildRadialHoverSamples));
+                case "radialsub": return EncodeWav(BuildNorm(BuildRadialSubSamples));
+                case "radialback": return EncodeWav(BuildNorm(BuildRadialBackSamples));
+                case "radialconfirm": return EncodeWav(BuildNorm(BuildRadialConfirmSamples));
                 default: return null;
             }
         }
@@ -231,7 +231,42 @@ namespace EdgePad
         {
             int vol = Volume;
             if (slot == null || slot.Volume != vol)
-                slot = new Clip { Pcm = EncodePcm(build(), vol), Volume = vol };
+                slot = new Clip { Pcm = EncodePcm(BuildNorm(build), vol), Volume = vol };
+        }
+
+        // 统一各音效的峰值响度：原来各音色 amp 从 0.40 到 0.90 不等，切到不同提示音会明显时大时小。
+        // 统一归一化到同一峰值后，软件音量滑块与系统音量成比例控制整体响度。
+        private const double ClipPeak = 0.80;
+
+        private static double[] BuildNorm(Func<double[]> build)
+        {
+            var s = build();
+            double peak = 0;
+            for (int i = 0; i < s.Length; i++)
+            {
+                double a = s[i] < 0 ? -s[i] : s[i];
+                if (a > peak) peak = a;
+            }
+            if (peak > 1e-6)
+            {
+                double g = ClipPeak / peak;
+                for (int i = 0; i < s.Length; i++) s[i] *= g;
+            }
+            return s;
+        }
+
+        // 多声叠加软限幅：避免两声重合时硬削波（±32767）造成的明显变响与爆音
+        private const int SoftKnee = 24200;  // ≈0.74 FS
+        private static readonly double TanhSoft = Math.Tanh(1.5);
+
+        private static int SoftLimit(int s)
+        {
+            int room = 32767 - SoftKnee;
+            if (s > SoftKnee)
+                return SoftKnee + (int)(room * Math.Tanh((double)(s - SoftKnee) / room * 1.5) / TanhSoft);
+            if (s < -SoftKnee)
+                return -SoftKnee - (int)(room * Math.Tanh((double)(-s - SoftKnee) / room * 1.5) / TanhSoft);
+            return s;
         }
 
         private static void EnsureThread()
@@ -306,6 +341,7 @@ namespace EdgePad
                     for (int i = 0; i < take; i++)
                     {
                         int sum = dst[i] + pcm[pos + i];
+                        if (sum > SoftKnee || sum < -SoftKnee) sum = SoftLimit(sum);
                         if (sum > 32767) sum = 32767;
                         else if (sum < -32768) sum = -32768;
                         dst[i] = (short)sum;

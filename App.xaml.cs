@@ -595,6 +595,7 @@ namespace EdgePad
 
         protected override void OnExit(ExitEventArgs e)
         {
+            try { CopilotGuard.Stop(); } catch { }
             _listening = false;
             try { if (_showEvent != null) _showEvent.Set(); } catch { }
             if (_ownsMutex && _instanceMutex != null)

@@ -82,7 +82,11 @@ namespace EdgePad
         private double _threeCx, _threeCy;
         private IntPtr _threeHwnd;
         private int _threeX0, _threeY0;
-        private ResizeDragState _threeResize;  // 三指拖动窗口时按住调整键 → 缩放窗口
+        private ResizeDragState _threeResize;  // 三指拖动窗口时按住调整键或手指切换 → 缩放窗口
+        private long _threeFingerResizeAtMs;   // 抬指切换到 1/2 指后开始计时的起点（0=未在等待）
+        private long _threeStillAtMs;          // 三指保持不动的起始时间（0=未在追踪）
+        private double _threeStillX, _threeStillY;   // 保持不动判定的参考质心
+        private const double ThreeStillMoveTol = 0.003;  // 三指质心位移超过该值视为仍在移动（重置静止计时）
         private int _threeDragFingers = 3;     // 三指拖动当前参与的手指（抬指续拖时变化）
         private const int ThreeArmMs = 70;
         private const double ThreeTriggerDist = 0.06;
@@ -115,9 +119,13 @@ namespace EdgePad
         private sealed class ResizeDragState
         {
             public int Edges;          // WindowResizeMath.Edge* 位掩码；0 表示从窗口中部起拖，待首次位移决定方向
+            public bool Directional;   // 中部起拖：方向随拖动渐进判定，支持 8 方向（先横后斜也能追加另一轴）
             public int X0, Y0, W0, H0; // 抓取时的窗口矩形
             public double Cx0, Cy0;    // 抓取时的触点质心（归一化）
             public bool CheckedMax;    // 是否已处理“最大化窗口先还原”
+            // 工作区缓存：起拖时查一次即可，避免每帧在触控采样线程里做 MonitorFromWindow + GetMonitorInfo
+            public bool HasWork;
+            public int WorkL, WorkT, WorkR, WorkB;
         }
 
         private readonly Dictionary<int, PalmTrack> _palm = new Dictionary<int, PalmTrack>();
@@ -433,8 +441,22 @@ namespace EdgePad
             // 点按是系统驱动合成成鼠标点击的，只有在钩子里认出「一次真实轻点」才发声，
             // 手指一直搭在板上或纯鼠标点击都不响。空帧必须也传，否则看不到「抬手」。
             int rawCount = contacts == null ? 0 : contacts.Count;
-            ClickSound.OnTouchFrame(now, rawCount);
-            if (!DryRun && rawCount > 0 && (S.SoundFeedback || ClickSound.Enabled)) SoundFx.TouchWake();
+            // 防误触区内的触点（手掌/误触）不参与点击音判定：否则用物理鼠标时手搭在防误触区，
+            // 会被当成「触摸板正按着」从而给鼠标点击配一声触摸板点击音。
+            int clickCount = rawCount;
+            if (rawCount > 0 && PalmGuardOn())
+            {
+                clickCount = 0;
+                for (int i = 0; i < contacts.Count; i++)
+                {
+                    var cc0 = contacts[i];
+                    double pxN = cc0.X / Math.Max(1, maxX);
+                    double pyN = cc0.Y / Math.Max(1, maxY);
+                    if (!InPalmZone(pxN, pyN)) clickCount++;
+                }
+            }
+            ClickSound.OnTouchFrame(now, clickCount);
+            if (!DryRun && clickCount > 0 && (S.SoundFeedback || ClickSound.Enabled)) SoundFx.TouchWake();
 
             // 全屏绝对触控模式（实验性）：最高优先级独占接管（与数字小键盘、圆盘互斥）
             if (AbsoluteTouchMode.On)
@@ -568,8 +590,11 @@ namespace EdgePad
             // 双指/三指轨迹：手一离开就结算（必须放在 n==0 提前返回之前）
             if (_twoActive && n != 2) FinishTwo(now);
 
-            // 三指拖动/缩放中抬起一两根手指：仿 ThreeFingerDrag，用剩下手指继续拖动，全部抬离才结束
-            if (_threeDragging && S.ThreeFingerLiftContinue && n > 0 && n < 3)
+            // 三指拖动/缩放中抬起一两根手指：仿 ThreeFingerDrag，用剩下手指继续拖动，全部抬离才结束。
+            // 启用了「手指切换触发调整大小」时，即使用户没开抬指续拖，也要先接管剩余手指直到延迟判定。
+            if (_threeDragging && n > 0 && n < 3
+                && (S.ThreeFingerLiftContinue || _threeResize != null
+                    || _threeFingerResizeAtMs > 0 || FingerResizeArmed(n)))
             {
                 if (ContinueThreeDragResidual(contacts, maxX, maxY, now)) return;
             }
@@ -910,7 +935,9 @@ namespace EdgePad
 
                 // 稳定门槛：五指必须先落稳 DragArmMs，期间不跟手。
                 // 这样"手指陆续落下"的时间窗里没有位移，系统不会把它解读成三指滑动手势。
-                if (nowMs - _fiveAtMs < DragArmMs) return;
+                // 按住调整键（缩放意图明确）时跳过等待，直接把首帧质心当基准，起手立刻跟手。
+                bool fiveResizeHeld = spec.Kind == "windowdrag" && ResizeKeyHeld();
+                if (!fiveResizeHeld && nowMs - _fiveAtMs < DragArmMs) return;
 
                 Reset();   // 结束可能正在进行的边缘手势
 
@@ -950,9 +977,11 @@ namespace EdgePad
                 _dragHwnd = h;
                 _dragX0 = wx;
                 _dragY0 = wy;
-                _dragCx = cx;
-                _dragCy = cy;
-                _dragResize = TryBeginWindowResize(h, cx, cy);
+                double dragCx = fiveResizeHeld ? _c0x : cx;
+                double dragCy = fiveResizeHeld ? _c0y : cy;
+                _dragCx = dragCx;
+                _dragCy = dragCy;
+                _dragResize = TryBeginWindowResize(h, dragCx, dragCy);
 
                 // 缩放模式不移动指针；拖动模式保持指针跟随窗口（边缘手势仍原地冻结，两边互不影响）
                 if (_dragResize == null) BeginDragCursor(h);
@@ -1096,7 +1125,8 @@ namespace EdgePad
             bool dragArmed = spec != null && spec.Enabled && spec.Kind != "none" && !HasAnyThreeStroke();
             if (!dragArmed) return;
 
-            if (!_threeDragging && !_threeFired && nowMs - _threeAtMs < ThreeArmMs) return;
+            bool resizeHeld = !_threeDragging && ResizeKeyHeld();
+            if (!_threeDragging && !_threeFired && nowMs - _threeAtMs < ThreeArmMs && !resizeHeld) return;
 
             // 若同时绑了三指捏合且当前明显处于捏合形变（间距变化主导平移），暂缓进入拖动抓取
             if (!_threeDragging && (HasAction("PAD.pinchin3") || HasAction("PAD.pinchout3"))
@@ -1123,10 +1153,14 @@ namespace EdgePad
                     _threeHwnd = h;
                     _threeX0 = wx;
                     _threeY0 = wy;
-                    _threeCx = cxN;
-                    _threeCy = cyN;
+                    // 按住调整键进入缩放时不等稳定门槛，直接把首帧质心当基准，起手第一段位移就生效
+                    double ax = resizeHeld ? _threeC0x : cxN;
+                    double ay = resizeHeld ? _threeC0y : cyN;
+                    _threeCx = ax;
+                    _threeCy = ay;
                     _threeDragFingers = 3;
-                    _threeResize = TryBeginWindowResize(h, cxN, cyN);
+                    _threeStillAtMs = 0;
+                    _threeResize = TryBeginWindowResize(h, ax, ay);
                     // 缩放模式不移动指针；拖动模式保持指针跟随窗口（边缘手势仍原地冻结，两边互不影响）
                     if (_threeResize == null) BeginDragCursor(h);
                     string title = SystemWindowTarget.TitleOf(h);
@@ -1145,8 +1179,33 @@ namespace EdgePad
 
                 if (_threeResize != null)
                 {
+                    _threeStillAtMs = 0;
                     StepWindowResize(_threeResize, _threeHwnd, cxN, cyN);
                     return;
+                }
+
+                // 三指保持不动触发调整大小：三指拖动中停住（质心基本不动）达到设定时间后进入缩放。
+                // 一旦有移动立即重置计时，避免正常拖动途中停顿一下就误进入缩放。
+                if (_threeMouseButton == 0 && _threeHwnd != IntPtr.Zero && S.WindowDragResizeHoldStill)
+                {
+                    int holdMs = FingerResizeDelayMs(3);
+                    if (_threeStillAtMs == 0)
+                    {
+                        _threeStillAtMs = nowMs;
+                        _threeStillX = cxN;
+                        _threeStillY = cyN;
+                    }
+                    else if (Math.Max(Math.Abs(cxN - _threeStillX), Math.Abs(cyN - _threeStillY)) >= ThreeStillMoveTol)
+                    {
+                        _threeStillAtMs = nowMs;
+                        _threeStillX = cxN;
+                        _threeStillY = cyN;
+                    }
+                    else if (nowMs - _threeStillAtMs >= holdMs)
+                    {
+                        EnterThreeFingerResize(_threeHwnd, cxN, cyN, 3, holdMs, "静止保持");
+                        return;
+                    }
                 }
 
                 int mdx = (int)Math.Round((cxN - _threeCx) * Target.ScreenWidth * S.DragGain);
@@ -1287,6 +1346,8 @@ namespace EdgePad
             if (!_threeDragging) return;
             _threeDragging = false;
             _threeResize = null;
+            _threeFingerResizeAtMs = 0;
+            _threeStillAtMs = 0;
             _threeDragFingers = 0;
             if (_threeMouseButton != 0)
             {
@@ -1305,6 +1366,8 @@ namespace EdgePad
             bool wasResizing = _threeResize != null;
             _threeDragging = false;
             _threeResize = null;
+            _threeFingerResizeAtMs = 0;
+            _threeStillAtMs = 0;
             _threeDragFingers = 0;
             if (_threeMouseButton != 0)
             {
@@ -1990,11 +2053,15 @@ namespace EdgePad
             if (!Target.TryGetWindowRect(hwnd, out rx, out ry, out rw, out rh)) return null;
             int curX, curY;
             if (!Target.TryGetCursor(out curX, out curY)) { curX = rx + rw / 2; curY = ry + rh / 2; }
+            int edges = WindowResizeMath.ClassifyEdges(curX, curY, rx, ry, rw, rh);
             var st = new ResizeDragState
             {
                 X0 = rx, Y0 = ry, W0 = rw, H0 = rh,
                 Cx0 = cxN, Cy0 = cyN,
-                Edges = WindowResizeMath.ClassifyEdges(curX, curY, rx, ry, rw, rh)
+                Edges = edges,
+                // 靠近边/角时先按位置锁定主轴方向；后续垂直方向的明显拖动仍可追加另一轴，
+                // 因此无论从哪里起拖，都能按移动方向做出 8 个方向的缩放
+                Directional = true
             };
             return st;
         }
@@ -2002,6 +2069,7 @@ namespace EdgePad
         private void StepWindowResize(ResizeDragState st, IntPtr hwnd, double cxN, double cyN)
         {
             if (st == null || hwnd == IntPtr.Zero) return;
+            ResizeTelemetry.MarkFrame();
             double dxPx = (cxN - st.Cx0) * Target.ScreenWidth * S.DragGain;
             double dyPx = (cyN - st.Cy0) * Target.ScreenHeight * S.DragGain;
 
@@ -2022,22 +2090,87 @@ namespace EdgePad
                 }
             }
 
-            if (st.Edges == 0)
+            if (st.Directional)
             {
-                if (Math.Abs(dxPx) < 4 && Math.Abs(dyPx) < 4) return;
-                st.Edges = WindowResizeMath.DirectionalEdges(dxPx, dyPx);
-                if (st.Edges == 0) return;
+                // 中部起拖：8 方向渐进判定，先横后斜也能补上纵轴，不会锁死在单向
+                int edges = WindowResizeMath.UpdateDirectionalEdges(st.Edges, dxPx, dyPx);
+                if (edges == 0) return;
+                st.Edges = edges;
+            }
+            else if (st.Edges == 0) return;
+
+            if (!st.HasWork)
+            {
+                int wl, wt, ww, wh;
+                if (Target.TryGetWorkArea(hwnd, out wl, out wt, out ww, out wh))
+                {
+                    st.WorkL = wl; st.WorkT = wt;
+                    st.WorkR = wl + ww; st.WorkB = wt + wh;
+                    st.HasWork = true;
+                }
             }
 
             int nx, ny, nw, nh;
             WindowResizeMath.ApplyResize(st.Edges, st.X0, st.Y0, st.W0, st.H0,
                 (int)Math.Round(dxPx), (int)Math.Round(dyPx), out nx, out ny, out nw, out nh);
+            if (st.HasWork)
+                WindowResizeMath.ClampToWorkArea(ref nx, ref ny, ref nw, ref nh, st.Edges,
+                    st.X0, st.Y0, st.W0, st.H0, st.WorkL, st.WorkT, st.WorkR, st.WorkB);
             Target.SetWindowRect(hwnd, nx, ny, nw, nh);
+        }
+
+        /// <summary>抬指触发调整大小：该手指数是否被用户启用（n=2 剩二指 / n=1 剩一指）。</summary>
+        private bool FingerResizeArmed(int n)
+        {
+            if (n == 2) return S.WindowDragResizeFinger2;
+            if (n == 1) return S.WindowDragResizeFinger1;
+            return false;
+        }
+
+        /// <summary>各手指切换模式对应的保持延迟（50~3000ms）。</summary>
+        private int FingerResizeDelayMs(int n)
+        {
+            int v = n == 2 ? S.WindowDragResizeFinger2Ms
+                  : n == 1 ? S.WindowDragResizeFinger1Ms
+                  : S.WindowDragResizeHoldStillMs;
+            if (v <= 0) v = n == 3 ? 600 : 300;
+            return Math.Max(50, Math.Min(3000, v));
+        }
+
+        /// <summary>
+        /// 由手指切换（三指→二指/一指）或三指静止保持进入窗口缩放：以当前窗口矩形和触点质心为基准接管，
+        /// 不跳变；边/角起拖锁主轴，中部起拖按 8 方向缩放。
+        /// </summary>
+        private void EnterThreeFingerResize(IntPtr hwnd, double cxN, double cyN, int fingers, int delayMs, string reason)
+        {
+            if (hwnd == IntPtr.Zero || _threeResize != null) return;
+            int rx, ry, rw, rh;
+            if (!Target.TryGetWindowRect(hwnd, out rx, out ry, out rw, out rh)) return;
+            int curX, curY;
+            if (!Target.TryGetCursor(out curX, out curY))
+            { curX = rx + rw / 2; curY = ry + rh / 2; }
+            int edges = WindowResizeMath.ClassifyEdges(curX, curY, rx, ry, rw, rh);
+            _threeResize = new ResizeDragState
+            {
+                X0 = rx, Y0 = ry, W0 = rw, H0 = rh,
+                Cx0 = cxN, Cy0 = cyN,
+                Edges = edges,
+                Directional = true
+            };
+            _threeFingerResizeAtMs = 0;
+            _threeStillAtMs = 0;
+            EndDragCursor();   // 缩放模式不再让指针跟着窗口
+            string title = SystemWindowTarget.TitleOf(hwnd);
+            Notify?.Invoke("三指调整窗口：" + title);
+            Trace?.Invoke("三指" + reason + "进入窗口缩放 窗口=" + title
+                + " 剩余手指=" + fingers + " 延迟=" + delayMs + "ms 区域=" + edges);
         }
 
         /// <summary>三指拖动中参与手指数变化（抬指/换指）时，把基准质心与窗口矩形重定位到当前状态，避免跳变。</summary>
         private void RebaseThreeDrag(double cxN, double cyN, long nowMs)
         {
+            _threeFingerResizeAtMs = 0;
+            _threeStillAtMs = 0;
             if (_threeMouseButton != 0) { ResumeMouseDragMotion(cxN, cyN, nowMs); return; }
             if (_threeHwnd == IntPtr.Zero) { _threeCx = cxN; _threeCy = cyN; return; }
             int rx, ry, rw, rh;
@@ -2078,6 +2211,26 @@ namespace EdgePad
             _multi = true;
             _threeStrokeInvalid = true;
             _threeDragLocked = true;
+
+            // 手指切换触发调整大小：三指拖动窗口时抬起一指/两指，按各自设定的延迟保持后，
+            // 把当前窗口矩形与触点质心作为缩放基准（边缘起拖锁对应边，中部起拖按方向支持 8 方向）。
+            if (_threeResize == null && _threeMouseButton == 0 && _threeHwnd != IntPtr.Zero)
+            {
+                _threeStillAtMs = 0;   // 已不足三指，三指静止保持不再适用
+                bool armed = FingerResizeArmed(n);
+                if (armed)
+                {
+                    if (_threeFingerResizeAtMs == 0) _threeFingerResizeAtMs = now;
+                    int delay = FingerResizeDelayMs(n);
+                    if (now - _threeFingerResizeAtMs >= delay)
+                        EnterThreeFingerResize(_threeHwnd, cx, cy, n, delay, "抬指切换");
+                }
+                else
+                {
+                    _threeFingerResizeAtMs = 0;
+                }
+            }
+            else if (_threeResize != null) { _threeFingerResizeAtMs = 0; }
 
             if (_threeMouseButton != 0)
             {
