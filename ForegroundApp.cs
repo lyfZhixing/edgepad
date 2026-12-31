@@ -424,6 +424,10 @@ namespace EdgePad
             string s = name.Trim().ToLowerInvariant();
             if (s.EndsWith(".exe", StringComparison.Ordinal))
                 s = s.Substring(0, s.Length - 4);
+            // 进程名不含空格/连字符：用户从显示名录入（如「TVBox Desktop」→ tvboxdesktop、
+            // 「MPC-HC64」→ mpchc64）时与真实进程名 mpc-hc64 / tvbox-desktop 等价匹配
+            if (s.IndexOf(' ') >= 0 || s.IndexOf('\t') >= 0 || s.IndexOf('-') >= 0)
+                s = s.Replace(" ", "").Replace("\t", "").Replace("-", "");
             return s;
         }
 

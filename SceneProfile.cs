@@ -53,6 +53,99 @@ namespace EdgePad
     }
 
     /// <summary>
+    /// 视频模式页“按程序自动开启”的单条规则：进程名（留空 = 任意程序默认规则） + 触发窗口状态。
+    /// 触发状态只分两种：仅窗口全屏时（fullscreen）/ 窗口最大化或全屏时（maximized_or_fullscreen）。
+    /// </summary>
+    public sealed class VideoAutoRule
+    {
+        public string Process { get; set; } = "";
+        public string Trigger { get; set; } = SceneTriggerModes.Fullscreen;
+
+        public VideoAutoRule Clone()
+        {
+            return new VideoAutoRule { Process = Process ?? "", Trigger = NormalizeTrigger(Trigger) };
+        }
+
+        public void Normalize()
+        {
+            Process = ForegroundApp.NormalizeProc(Process);
+            Trigger = NormalizeTrigger(Trigger);
+        }
+
+        public static string NormalizeTrigger(string trigger)
+        {
+            if (string.Equals(trigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trigger, SceneTriggerModes.Maximized, StringComparison.OrdinalIgnoreCase))
+                return SceneTriggerModes.MaximizedOrFullscreen;
+            return SceneTriggerModes.Fullscreen;
+        }
+
+        public static string TriggerDisplayName(string trigger)
+        {
+            return NormalizeTrigger(trigger) == SceneTriggerModes.MaximizedOrFullscreen
+                ? "窗口最大化（或全屏）时"
+                : "仅窗口全屏时";
+        }
+
+        public static bool IsLegacyCustom(string trigger, List<string> processes)
+        {
+            if (processes != null && processes.Count > 0) return true;
+            return string.Equals(trigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(trigger, SceneTriggerModes.Maximized, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>窗口状态是否满足该规则的触发条件。</summary>
+        public bool MatchesState(ForegroundWindowState state)
+        {
+            return NormalizeTrigger(Trigger) == SceneTriggerModes.MaximizedOrFullscreen
+                ? (state.IsMaximized || state.IsFullscreen)
+                : state.IsFullscreen;
+        }
+
+        /// <summary>旧版「全局触发条件 + 进程列表」迁移为按程序规则：列表为空时生成一条任意程序规则。</summary>
+        public static List<VideoAutoRule> FromLegacy(string trigger, List<string> processes)
+        {
+            string t = NormalizeTrigger(trigger);
+            var list = new List<VideoAutoRule>();
+            if (processes != null)
+            {
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < processes.Count; i++)
+                {
+                    string p = ForegroundApp.NormalizeProc(processes[i]);
+                    if (p.Length == 0 || !seen.Add(p)) continue;
+                    list.Add(new VideoAutoRule { Process = p, Trigger = t });
+                }
+            }
+            if (list.Count == 0) list.Add(new VideoAutoRule { Process = "", Trigger = t });
+            return list;
+        }
+
+        public static List<VideoAutoRule> NormalizeList(List<VideoAutoRule> src)
+        {
+            var dst = new List<VideoAutoRule>();
+            if (src == null) return dst;
+            for (int i = 0; i < src.Count && dst.Count < 32; i++)
+            {
+                if (src[i] == null) continue;
+                var r = src[i].Clone();
+                r.Normalize();
+                dst.Add(r);
+            }
+            return dst;
+        }
+
+        public static List<VideoAutoRule> CopyList(List<VideoAutoRule> src)
+        {
+            var dst = new List<VideoAutoRule>();
+            if (src == null) return dst;
+            for (int i = 0; i < src.Count && dst.Count < 32; i++)
+                if (src[i] != null) dst.Add(src[i].Clone());
+            return dst;
+        }
+    }
+
+    /// <summary>
     /// 触控板情景方案：支持多方案存储与按程序/最大化/全屏自动切换。
     /// Bindings 仅保存覆盖项，未覆盖的手势槽位自动继承「通用方案」。
     /// </summary>
@@ -309,24 +402,39 @@ namespace EdgePad
             return null;
         }
 
-        /// <summary>判定前台窗口是否命中「视频模式页」独立的自动开启规则。</summary>
+        /// <summary>
+        /// 判定前台窗口是否命中「视频模式页」按程序自动开启规则：
+        /// 指定了该程序的规则时只看这些规则（任一满足即命中，不再套用任意程序默认规则）；
+        /// 没有该程序的专属规则时，才使用进程名留空的任意程序默认规则。
+        /// </summary>
         public static bool MatchAutoVideoRule(Settings s, ForegroundWindowState state)
         {
             if (s == null || !s.VideoAutoEnable || state.IsSelf) return false;
-            bool stateOk = string.Equals(s.VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
-                ? (state.IsMaximized || state.IsFullscreen)
-                : state.IsFullscreen;
-            if (!stateOk) return false;
+            return MatchVideoAutoRules(s.VideoAutoRules, state);
+        }
 
-            if (s.VideoAutoProcesses == null || s.VideoAutoProcesses.Count == 0) return true;
+        internal static bool MatchVideoAutoRules(List<VideoAutoRule> rules, ForegroundWindowState state)
+        {
+            if (rules == null || rules.Count == 0) return false;
             string proc = ForegroundApp.NormalizeProc(state.ProcessName);
-            if (string.IsNullOrEmpty(proc)) return false;
-            for (int i = 0; i < s.VideoAutoProcesses.Count; i++)
+            bool hasDefault = false, defaultOk = false, hasSpecific = false, specificOk = false;
+            for (int i = 0; i < rules.Count; i++)
             {
-                if (string.Equals(ForegroundApp.NormalizeProc(s.VideoAutoProcesses[i]), proc, StringComparison.OrdinalIgnoreCase))
-                    return true;
+                var r = rules[i];
+                if (r == null) continue;
+                string rp = ForegroundApp.NormalizeProc(r.Process);
+                if (rp.Length == 0)
+                {
+                    hasDefault = true;
+                    if (!defaultOk && r.MatchesState(state)) defaultOk = true;
+                }
+                else if (proc.Length > 0 && string.Equals(rp, proc, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSpecific = true;
+                    if (!specificOk && r.MatchesState(state)) specificOk = true;
+                }
             }
-            return false;
+            return hasSpecific ? specificOk : (hasDefault && defaultOk);
         }
 
         /// <summary>

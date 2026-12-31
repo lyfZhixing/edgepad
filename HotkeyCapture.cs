@@ -88,6 +88,9 @@ namespace EdgePad
         private static volatile int _lastError;
 
         private static volatile bool _ctrl, _shift, _alt, _win;
+        private static volatile bool _allowModifierOnly;   // 允许只按修饰键（如 Ctrl+Alt）就完成录制
+        private static volatile bool _anyModifier;         // 本次录制期间是否按下过修饰键
+        private static volatile bool _seenCtrl, _seenShift, _seenAlt, _seenWin;   // 本次录制期间按过哪些修饰键
 
         /// <summary>录到一组完整组合键。在钩子线程上触发，订阅方自己切回界面线程。</summary>
         public static event Action<string> Captured;
@@ -103,7 +106,8 @@ namespace EdgePad
         public static int LastError { get { return _lastError; } }
 
         /// <summary>开始录制。返回 false 表示钩子没装上（此时应回退到别的方式）。</summary>
-        public static bool Start()
+        /// <param name="allowModifierOnly">true 时只按修饰键（如 Alt、Ctrl+Alt）并在松开后完成录制；false 时必须有主键。</param>
+        public static bool Start(bool allowModifierOnly = false)
         {
             EnsureThread();
             long until = Environment.TickCount64 + 1500;
@@ -117,6 +121,9 @@ namespace EdgePad
             _shift = Down(0x10) || Down(0xA0) || Down(0xA1);
             _alt = Down(0x12) || Down(0xA4) || Down(0xA5);
             _win = Down(0x5B) || Down(0x5C);
+            _allowModifierOnly = allowModifierOnly;
+            _anyModifier = _ctrl || _shift || _alt || _win;
+            _seenCtrl = _ctrl; _seenShift = _shift; _seenAlt = _alt; _seenWin = _win;
 
             _active = true;
             RaiseModifiers();
@@ -126,6 +133,9 @@ namespace EdgePad
         public static void Stop()
         {
             _active = false;
+            _allowModifierOnly = false;
+            _anyModifier = false;
+            _seenCtrl = _seenShift = _seenAlt = _seenWin = false;
             _ctrl = _shift = _alt = _win = false;
             // 停止录制 = 连钩子一起卸载。以前只置 _active=false，WH_KEYBOARD_LL 会一直挂到进程退出，
             // 之后全系统每次按键都要走一遍托管回调。下次 Start() 会重新装（EnsureThread 毫秒级）。
@@ -227,6 +237,17 @@ namespace EdgePad
                 if (KeyNames.IsModifier(vk))
                 {
                     bool v = isDown;
+                    if (v)
+                    {
+                        _anyModifier = true;
+                        switch (vk)
+                        {
+                            case 0x11: case 0xA2: case 0xA3: _seenCtrl = true; break;
+                            case 0x10: case 0xA0: case 0xA1: _seenShift = true; break;
+                            case 0x12: case 0xA4: case 0xA5: _seenAlt = true; break;
+                            case 0x5B: case 0x5C: _seenWin = true; break;
+                        }
+                    }
                     switch (vk)
                     {
                         case 0x11: case 0xA2: case 0xA3: _ctrl = v; break;
@@ -235,6 +256,20 @@ namespace EdgePad
                         case 0x5B: case 0x5C: _win = v; break;
                     }
                     RaiseModifiers();
+                    // 仅修饰键模式：按过修饰键且全部松开时，以当前修饰键组合完成录制（支持 Alt、Ctrl+Alt 等多键组合）。
+                    // 只用钩子事件维护的状态判断，不在低级钩子里查 GetAsyncKeyState（抬键瞬间的物理状态可能尚未更新）。
+                    if (_allowModifierOnly && isUp && _anyModifier
+                        && !(_ctrl || _shift || _alt || _win))
+                    {
+                        string modChord = KeyNames.ModifierChord(_seenCtrl, _seenShift, _seenAlt, _seenWin);
+                        _active = false;
+                        _allowModifierOnly = false;
+                        if (modChord.Length > 0)
+                        {
+                            var hm = Captured;
+                            if (hm != null) hm(modChord);
+                        }
+                    }
                     return new IntPtr(1);   // 吞掉，别让 Ctrl 漏给系统
                 }
 

@@ -73,13 +73,16 @@
               <TextBlock Text="悬浮窗" FontSize="12" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
-          <!-- 管理员模式开关（位于总开关左侧）：开启后记住选择，登录 Windows 自动以管理员权限静默启动 -->
-          <Button x:Name="BtnAdmin" Style="{StaticResource GhostButton}" Padding="12,6" Margin="0,0,10,0">
+          <!-- 管理员启动开关（位于总开关左侧）：打开后记住选择，登录 Windows 自动以管理员权限静默启动；
+               当前为普通权限时会先隐藏窗口请求 UAC 并立即退出旧进程，避免重复拉起多个实例 -->
+          <Border Background="#181A25" BorderBrush="#2A2E44" BorderThickness="1"
+                  CornerRadius="9" Padding="11,5" Margin="0,0,10,0">
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-              <Ellipse x:Name="DotAdmin" Width="6" Height="6" Fill="#4B5068" Margin="0,0,7,0" VerticalAlignment="Center"/>
-              <TextBlock x:Name="TxtAdmin" Text="普通权限" FontSize="12" VerticalAlignment="Center"/>
+              <TextBlock Text="管理员" Foreground="#D0D4E6" FontSize="12" FontWeight="Medium"
+                         VerticalAlignment="Center" Margin="0,0,9,0"/>
+              <CheckBox x:Name="ChkAdmin" Style="{StaticResource Switch}"/>
             </StackPanel>
-          </Button>
+          </Border>
           <!-- 全局手势总开关 -->
           <Border Background="#181A25" BorderBrush="#2A2E44" BorderThickness="1"
                   CornerRadius="9" Padding="11,5">
@@ -242,7 +245,7 @@
               </StackPanel>
             </StackPanel>
             <Button x:Name="BtnClear" DockPanel.Dock="Right" Content="清除轨迹"
-                    Style="{StaticResource GhostButton}" Padding="10,4" FontSize="11"/>
+                    Style="{StaticResource GhostButton}" Height="28" Padding="10,0" FontSize="11" VerticalAlignment="Center"/>
           </DockPanel>
 
           <Border Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}"
@@ -264,15 +267,16 @@
         <DockPanel x:Name="StageRadial" Visibility="Collapsed">
           <DockPanel DockPanel.Dock="Top" Margin="0,0,0,10" LastChildFill="False">
             <StackPanel DockPanel.Dock="Left" Orientation="Horizontal" VerticalAlignment="Center">
-              <ComboBox x:Name="CmbRadialProfile" MinWidth="185" FontSize="12" VerticalAlignment="Center"/>
+              <ComboBox x:Name="CmbRadialProfile" Height="28" MinWidth="185" FontSize="11.5"
+                        VerticalAlignment="Center" VerticalContentAlignment="Center"/>
               <Button x:Name="BtnRadialAddApp" Content="+ 新建应用" Style="{StaticResource GhostButton}"
-                      Padding="10,5" FontSize="11.5" Margin="8,0,0,0" VerticalAlignment="Center"/>
+                      Height="28" Padding="10,0" FontSize="11.5" Margin="8,0,0,0" VerticalAlignment="Center"/>
             </StackPanel>
             <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
               <Button x:Name="BtnRadialPreview" Content="预览圆盘" Style="{StaticResource GhostButton}"
-                      Padding="10,5" FontSize="11.5" Margin="0,0,8,0" VerticalAlignment="Center"
+                      Height="28" Padding="10,0" FontSize="11.5" Margin="0,0,8,0" VerticalAlignment="Center"
                       Foreground="#C4B5FD"/>
-              <Border Background="#181A25" BorderBrush="#2A2E44" BorderThickness="1" CornerRadius="9" Padding="9,4">
+              <Border Background="#181A25" BorderBrush="#2A2E44" BorderThickness="1" CornerRadius="9" Padding="9,3">
                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                   <TextBlock Text="启用圆盘" Foreground="#C8CCE0" FontSize="11.5" VerticalAlignment="Center" Margin="0,0,8,0"/>
                   <CheckBox x:Name="SwRadialTop" Style="{StaticResource Switch}" IsChecked="True"/>
@@ -354,6 +358,30 @@
                       <TextBlock Text="拖动窗口靠近屏幕边缘时自动贴边" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0"/>
                     </StackPanel>
                   </DockPanel>
+                  <Border Height="1" Background="#1E2132" Margin="0,12,0,12"/>
+
+                  <DockPanel Margin="0,0,0,12">
+                    <CheckBox x:Name="ChkThreeLift" DockPanel.Dock="Right" Style="{StaticResource Switch}" IsChecked="True" VerticalAlignment="Center"/>
+                    <StackPanel Margin="0,0,10,0">
+                      <TextBlock Text="三指拖动抬指续拖" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
+                      <TextBlock Text="三指拖动触发后，抬起一两根手指仍可继续拖动，全部抬离才结束" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                  </DockPanel>
+                  <Border Height="1" Background="#1E2132" Margin="0,0,0,12"/>
+
+                  <StackPanel>
+                    <TextBlock Text="窗口拖动调整键" FontSize="12.5" FontWeight="Medium" Foreground="#FFFFFF"/>
+                    <TextBlock Text="按住自定义按键或组合键（如 Alt、Ctrl+Alt、Ctrl+Shift+F6）再拖动窗口 = 调整窗口大小；靠近边/角缩放对应边，从中间拖按方向缩放，不影响其它手势" FontSize="11" Foreground="#7D829C" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                    <DockPanel Margin="0,8,0,0">
+                      <Button x:Name="BtnDragResizeClear" DockPanel.Dock="Right" Content="停用"
+                              Style="{StaticResource GhostButton}" Height="28" Padding="8,0" FontSize="11"
+                              Margin="6,0,0,0" VerticalAlignment="Center"
+                              ToolTip="停用窗口拖动调整键（恢复为普通拖动窗口）"/>
+                      <Button x:Name="BtnDragResizeKey" Style="{StaticResource GhostButton}"
+                              Height="28" Padding="10,0" FontSize="11.5" VerticalAlignment="Center"
+                              ToolTip="点击后按下你想用的按键或组合键（支持 Ctrl+Alt 等多键组合，也可只按修饰键）；录制中按 Esc 取消"/>
+                    </DockPanel>
+                  </StackPanel>
                 </StackPanel>
               </Border>
 

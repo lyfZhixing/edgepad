@@ -36,6 +36,8 @@ namespace EdgePad
         private const int MaxStepsPerReport = 6;   // 单帧最多补几档，防止卡帧后一次性倾泻
 
         public IWindowTarget Target = new SystemWindowTarget();
+        /// <summary>测试注入：判断用户设定的窗口缩放修饰键是否按下；null 时读真实键盘状态。</summary>
+        internal Func<string, bool> DragResizeKeyHeld;
 
         private bool _dragging;
         private int _dragMouseButton;   // 0=窗口拖动 / 1=左键拖拽 / 2=中键拖拽
@@ -57,6 +59,7 @@ namespace EdgePad
         private IntPtr _dragHwnd;
         private double _dragCx, _dragCy;
         private int _dragX0, _dragY0;
+        private ResizeDragState _dragResize;   // 五指拖动窗口时按住调整键 → 缩放窗口
 
         // 拖动窗口时让指针跟着窗口走：起手记下指针在窗口内的相对位置（抓取偏移），
         // 之后每帧把指针钉到“窗口左上角 + 偏移”。抬手后指针仍停在被拖的窗口上，
@@ -79,6 +82,8 @@ namespace EdgePad
         private double _threeCx, _threeCy;
         private IntPtr _threeHwnd;
         private int _threeX0, _threeY0;
+        private ResizeDragState _threeResize;  // 三指拖动窗口时按住调整键 → 缩放窗口
+        private int _threeDragFingers = 3;     // 三指拖动当前参与的手指（抬指续拖时变化）
         private const int ThreeArmMs = 70;
         private const double ThreeTriggerDist = 0.06;
         private int _threeMaxX = 1800, _threeMaxY = 1275;
@@ -104,6 +109,15 @@ namespace EdgePad
         private sealed class PalmTrack
         {
             public bool Palm;
+        }
+
+        /// <summary>窗口缩放拖动状态：记下抓取时的窗口矩形与缩放边，之后按累计位移调整矩形。</summary>
+        private sealed class ResizeDragState
+        {
+            public int Edges;          // WindowResizeMath.Edge* 位掩码；0 表示从窗口中部起拖，待首次位移决定方向
+            public int X0, Y0, W0, H0; // 抓取时的窗口矩形
+            public double Cx0, Cy0;    // 抓取时的触点质心（归一化）
+            public bool CheckedMax;    // 是否已处理“最大化窗口先还原”
         }
 
         private readonly Dictionary<int, PalmTrack> _palm = new Dictionary<int, PalmTrack>();
@@ -497,6 +511,7 @@ namespace EdgePad
                 if (_down) EndGesture(now);
                 EndDrag();
                 if (_threeDragging) CancelThreeDrag();
+                if (!DryRun) MouseAction.ReleaseHeld();
                 FlushMouseRelay("总开关关闭");
                 _fiveActive = false;
                 _threeActive = false;
@@ -552,6 +567,12 @@ namespace EdgePad
 
             // 双指/三指轨迹：手一离开就结算（必须放在 n==0 提前返回之前）
             if (_twoActive && n != 2) FinishTwo(now);
+
+            // 三指拖动/缩放中抬起一两根手指：仿 ThreeFingerDrag，用剩下手指继续拖动，全部抬离才结束
+            if (_threeDragging && S.ThreeFingerLiftContinue && n > 0 && n < 3)
+            {
+                if (ContinueThreeDragResidual(contacts, maxX, maxY, now)) return;
+            }
 
             // 三指期间短暂丢指（掉到 1~2 指、<50ms）：保持序列不中断，轨迹和拖动都不收。
             // 注意 n==3 是正常帧，必须继续往下走喂给 HandleThree。
@@ -905,6 +926,7 @@ namespace EdgePad
                     _dragY0 = y;
                     _dragCx = cx;
                     _dragCy = cy;
+                    _dragResize = null;
                     BeginMouseDragMotion(x, y, cx, cy, nowMs);
                     if (isMid) Target.MiddleMouseDown();
                     else Target.MouseDown();
@@ -930,18 +952,33 @@ namespace EdgePad
                 _dragY0 = wy;
                 _dragCx = cx;
                 _dragCy = cy;
+                _dragResize = TryBeginWindowResize(h, cx, cy);
 
-                // 不再原地冻结：拖动期间指针要跟着窗口走（边缘手势仍原地冻结，两边互不影响）
-                BeginDragCursor(h);
+                // 缩放模式不移动指针；拖动模式保持指针跟随窗口（边缘手势仍原地冻结，两边互不影响）
+                if (_dragResize == null) BeginDragCursor(h);
                 string title = SystemWindowTarget.TitleOf(h);
-                Notify?.Invoke("五指拖动：" + title);
-                Trace?.Invoke("五指拖动开始 窗口=" + title + " 起点=(" + wx + "," + wy + ")");
+                if (_dragResize != null)
+                {
+                    Notify?.Invoke("五指调整窗口：" + title);
+                    Trace?.Invoke("五指窗口缩放开始 窗口=" + title + " 区域=" + _dragResize.Edges + " 起点=(" + wx + "," + wy + ")");
+                }
+                else
+                {
+                    Notify?.Invoke("五指拖动：" + title);
+                    Trace?.Invoke("五指拖动开始 窗口=" + title + " 起点=(" + wx + "," + wy + ")");
+                }
                 return;
             }
 
             if (_dragMouseButton != 0)
             {
                 StepMouseDragMotion(cx, cy, nowMs);
+                return;
+            }
+
+            if (_dragResize != null)
+            {
+                StepWindowResize(_dragResize, _dragHwnd, cx, cy);
                 return;
             }
 
@@ -975,6 +1012,13 @@ namespace EdgePad
             }
             cx /= n; cy /= n;
             cxN /= n; cyN /= n;
+
+            // 三指抬指续拖期间换回三指：质心会跳变，先把拖动基准重定位到当前质心，避免窗口/指针跳动
+            if (_threeDragging && _threeDragFingers != n)
+            {
+                _threeDragFingers = n;
+                RebaseThreeDrag(cxN, cyN, nowMs);
+            }
 
             double spread = 0;
             foreach (var c in contacts)
@@ -1081,11 +1125,27 @@ namespace EdgePad
                     _threeY0 = wy;
                     _threeCx = cxN;
                     _threeCy = cyN;
-                    // 不再原地冻结：拖动期间指针要跟着窗口走（边缘手势仍原地冻结，两边互不影响）
-                    BeginDragCursor(h);
+                    _threeDragFingers = 3;
+                    _threeResize = TryBeginWindowResize(h, cxN, cyN);
+                    // 缩放模式不移动指针；拖动模式保持指针跟随窗口（边缘手势仍原地冻结，两边互不影响）
+                    if (_threeResize == null) BeginDragCursor(h);
                     string title = SystemWindowTarget.TitleOf(h);
-                    Notify?.Invoke("三指拖动：" + title);
-                    Trace?.Invoke("三指拖动开始 窗口=" + title + " 起点=(" + wx + "," + wy + ")");
+                    if (_threeResize != null)
+                    {
+                        Notify?.Invoke("三指调整窗口：" + title);
+                        Trace?.Invoke("三指窗口缩放开始 窗口=" + title + " 区域=" + _threeResize.Edges + " 起点=(" + wx + "," + wy + ")");
+                    }
+                    else
+                    {
+                        Notify?.Invoke("三指拖动：" + title);
+                        Trace?.Invoke("三指拖动开始 窗口=" + title + " 起点=(" + wx + "," + wy + ")");
+                    }
+                    return;
+                }
+
+                if (_threeResize != null)
+                {
+                    StepWindowResize(_threeResize, _threeHwnd, cxN, cyN);
                     return;
                 }
 
@@ -1112,6 +1172,8 @@ namespace EdgePad
                     _threeY0 = my;
                     _threeCx = cxN;
                     _threeCy = cyN;
+                    _threeDragFingers = 3;
+                    _threeResize = null;
                     BeginMouseDragMotion(mx, my, cxN, cyN, nowMs);
                     if (isMid) Target.MiddleMouseDown();
                     else Target.MouseDown();
@@ -1224,6 +1286,8 @@ namespace EdgePad
         {
             if (!_threeDragging) return;
             _threeDragging = false;
+            _threeResize = null;
+            _threeDragFingers = 0;
             if (_threeMouseButton != 0)
             {
                 int btn = _threeMouseButton;
@@ -1238,7 +1302,10 @@ namespace EdgePad
         public void EndThreeDrag(bool allowRelay = false, long liftMs = 0)
         {
             if (!_threeDragging) return;
+            bool wasResizing = _threeResize != null;
             _threeDragging = false;
+            _threeResize = null;
+            _threeDragFingers = 0;
             if (_threeMouseButton != 0)
             {
                 int btn = _threeMouseButton;
@@ -1254,7 +1321,7 @@ namespace EdgePad
                 return;
             }
 
-            if (S.SnapEdges && _threeHwnd != IntPtr.Zero)
+            if (!wasResizing && S.SnapEdges && _threeHwnd != IntPtr.Zero)
             {
                 SnapZone zone = Target.EvaluateSnap(_threeHwnd);
                 if (zone != SnapZone.None)
@@ -1287,6 +1354,7 @@ namespace EdgePad
         {
             if (!_dragging) return;
             _dragging = false;
+            _dragResize = null;
             if (_dragMouseButton != 0)
             {
                 int btn = _dragMouseButton;
@@ -1301,7 +1369,9 @@ namespace EdgePad
         public void EndDrag(bool allowRelay = false, long liftMs = 0)
         {
             if (!_dragging) return;
+            bool wasResizing = _dragResize != null;
             _dragging = false;
+            _dragResize = null;
             if (_dragMouseButton != 0)
             {
                 int btn = _dragMouseButton;
@@ -1317,7 +1387,7 @@ namespace EdgePad
                 return;
             }
 
-            if (S.SnapEdges && _dragHwnd != IntPtr.Zero)
+            if (!wasResizing && S.SnapEdges && _dragHwnd != IntPtr.Zero)
             {
                 SnapZone zone = Target.EvaluateSnap(_dragHwnd);
                 if (zone != SnapZone.None)
@@ -1447,6 +1517,8 @@ namespace EdgePad
             _threeDragLocked = true;
             _threeMouseButton = btn;
             _threeHwnd = IntPtr.Zero;
+            _threeResize = null;
+            _threeDragFingers = 3;
             _threePinchFired = false;
             _threeFired = false;
             _threeAtMs = now - ThreeArmMs;
@@ -1479,6 +1551,7 @@ namespace EdgePad
             _fiveDragLocked = true;
             _dragMouseButton = btn;
             _dragHwnd = IntPtr.Zero;
+            _dragResize = null;
             _pinchFired = false;
             _fiveAtMs = now - DragArmMs;
             _lastFiveMs = now;
@@ -1716,6 +1789,16 @@ namespace EdgePad
                 return;
             }
 
+            if (spec.Kind == "mouse" && MouseAction.IsHoldToggle(spec.Value))
+            {
+                bool hok = Run(spec);
+                bool held = MouseAction.LeftHeld;
+                Trace?.Invoke("动作 " + key + " = " + spec.Display + " -> " + (held ? "左键已按住" : "左键已松开"));
+                if (!quiet) Notify?.Invoke(held ? "鼠标左键已按住（再次触发松开）" : "鼠标左键已松开");
+                if (!hok) Notify?.Invoke("动作未生效：" + spec.Display);
+                return;
+            }
+
             bool ok = Run(spec);
             if (!quiet) Trace?.Invoke("动作 " + key + " = " + spec.Display + " -> " + (ok ? "已提交" : "注入失败"));
             if (!ok) Notify?.Invoke("动作未生效：" + spec.Display);
@@ -1892,6 +1975,128 @@ namespace EdgePad
             return "中部";
         }
 
+        private bool ResizeKeyHeld()
+        {
+            string key = DragResizeModifier.Normalize(S.WindowDragResizeKey);
+            var probe = DragResizeKeyHeld;
+            return probe != null ? probe(key) : DragResizeModifier.IsHeld(key);
+        }
+
+        /// <summary>拖动窗口起手：若用户按住设定的调整键则进入缩放模式（靠近边/角缩放对应边，中间起拖按方向缩放）。</summary>
+        private ResizeDragState TryBeginWindowResize(IntPtr hwnd, double cxN, double cyN)
+        {
+            if (hwnd == IntPtr.Zero || !ResizeKeyHeld()) return null;
+            int rx, ry, rw, rh;
+            if (!Target.TryGetWindowRect(hwnd, out rx, out ry, out rw, out rh)) return null;
+            int curX, curY;
+            if (!Target.TryGetCursor(out curX, out curY)) { curX = rx + rw / 2; curY = ry + rh / 2; }
+            var st = new ResizeDragState
+            {
+                X0 = rx, Y0 = ry, W0 = rw, H0 = rh,
+                Cx0 = cxN, Cy0 = cyN,
+                Edges = WindowResizeMath.ClassifyEdges(curX, curY, rx, ry, rw, rh)
+            };
+            return st;
+        }
+
+        private void StepWindowResize(ResizeDragState st, IntPtr hwnd, double cxN, double cyN)
+        {
+            if (st == null || hwnd == IntPtr.Zero) return;
+            double dxPx = (cxN - st.Cx0) * Target.ScreenWidth * S.DragGain;
+            double dyPx = (cyN - st.Cy0) * Target.ScreenHeight * S.DragGain;
+
+            if (!st.CheckedMax)
+            {
+                st.CheckedMax = true;
+                if (Target.IsMaximized(hwnd))
+                {
+                    // 最大化窗口先还原，再以还原后的矩形为基准继续缩放（避免直接改最大化矩形被系统忽略）
+                    Target.Restore(hwnd);
+                    int rx, ry, rw, rh;
+                    if (Target.TryGetWindowRect(hwnd, out rx, out ry, out rw, out rh))
+                    {
+                        st.X0 = rx; st.Y0 = ry; st.W0 = rw; st.H0 = rh;
+                    }
+                    st.Cx0 = cxN; st.Cy0 = cyN;
+                    return;
+                }
+            }
+
+            if (st.Edges == 0)
+            {
+                if (Math.Abs(dxPx) < 4 && Math.Abs(dyPx) < 4) return;
+                st.Edges = WindowResizeMath.DirectionalEdges(dxPx, dyPx);
+                if (st.Edges == 0) return;
+            }
+
+            int nx, ny, nw, nh;
+            WindowResizeMath.ApplyResize(st.Edges, st.X0, st.Y0, st.W0, st.H0,
+                (int)Math.Round(dxPx), (int)Math.Round(dyPx), out nx, out ny, out nw, out nh);
+            Target.SetWindowRect(hwnd, nx, ny, nw, nh);
+        }
+
+        /// <summary>三指拖动中参与手指数变化（抬指/换指）时，把基准质心与窗口矩形重定位到当前状态，避免跳变。</summary>
+        private void RebaseThreeDrag(double cxN, double cyN, long nowMs)
+        {
+            if (_threeMouseButton != 0) { ResumeMouseDragMotion(cxN, cyN, nowMs); return; }
+            if (_threeHwnd == IntPtr.Zero) { _threeCx = cxN; _threeCy = cyN; return; }
+            int rx, ry, rw, rh;
+            if (Target.TryGetWindowRect(_threeHwnd, out rx, out ry, out rw, out rh))
+            {
+                if (_threeResize != null)
+                {
+                    _threeResize.X0 = rx; _threeResize.Y0 = ry; _threeResize.W0 = rw; _threeResize.H0 = rh;
+                    _threeResize.Cx0 = cxN; _threeResize.Cy0 = cyN;
+                }
+                else
+                {
+                    _threeX0 = rx; _threeY0 = ry; _threeCx = cxN; _threeCy = cyN;
+                }
+            }
+            else { _threeCx = cxN; _threeCy = cyN; }
+        }
+
+        /// <summary>
+        /// 仿 ThreeFingerDrag：三指拖动触发后抬起一两根手指，用剩下的手指继续拖动/缩放（换指也不跳），
+        /// 直到所有手指都抬离才结束。返回 true 表示已接管本帧。
+        /// </summary>
+        private bool ContinueThreeDragResidual(List<Contact> contacts, int maxX, int maxY, long now)
+        {
+            if (contacts == null || contacts.Count == 0) return false;
+            int n = contacts.Count;
+            double cx = 0, cy = 0;
+            for (int i = 0; i < n; i++) { cx += contacts[i].X / Math.Max(1, maxX); cy += contacts[i].Y / Math.Max(1, maxY); }
+            cx /= n; cy /= n;
+
+            if (_threeDragFingers != n)
+            {
+                _threeDragFingers = n;
+                RebaseThreeDrag(cx, cy, now);
+            }
+            _lastThreeMs = now;
+            _threeActive = true;
+            _multi = true;
+            _threeStrokeInvalid = true;
+            _threeDragLocked = true;
+
+            if (_threeMouseButton != 0)
+            {
+                StepMouseDragMotion(cx, cy, now);
+                return true;
+            }
+            if (_threeHwnd == IntPtr.Zero) return true;
+            if (_threeResize != null)
+            {
+                StepWindowResize(_threeResize, _threeHwnd, cx, cy);
+                return true;
+            }
+            int mdx = (int)Math.Round((cx - _threeCx) * Target.ScreenWidth * S.DragGain);
+            int mdy = (int)Math.Round((cy - _threeCy) * Target.ScreenHeight * S.DragGain);
+            Target.Move(_threeHwnd, _threeX0 + mdx, _threeY0 + mdy);
+            FollowDragCursor(_threeHwnd);
+            return true;
+        }
+
         // ---- 拖动窗口：指针跟着窗口走 ----
         // 以前拖动窗口时指针被 ClipCursor 原地钉死，窗口挪走后指针还留在原处：
         // 拖完得满屏找鼠标；下一时机再拖，抓到的往往是窗口挪开后露出来的另一个窗口。
@@ -2013,6 +2218,7 @@ namespace EdgePad
             if (_threeDragging) EndThreeDrag();
             if (_threeActive) FinishThree(Now());
             FlushMouseRelay("退出");
+            MouseAction.ReleaseHeld();   // 防止“按住左键”动作在退出后残留按下状态
             Reset();
         }
     }

@@ -15,7 +15,13 @@ namespace EdgePad
         Vlc,
         Mpv,
         SystemPlayer,
-        Generic
+        Generic,
+        Mpc,
+        KmPlayer,
+        QqPlayer,
+        Storm,
+        Xmp,
+        TvBoxDesktop
     }
 
     public enum VideoWebSite
@@ -23,7 +29,8 @@ namespace EdgePad
         Unknown,
         Bilibili,
         TencentVideo,
-        YouTube
+        YouTube,
+        iQiyi
     }
 
     public sealed class VideoFeedback
@@ -166,7 +173,8 @@ namespace EdgePad
 
             string proc = GetForegroundProcessName();
             if (string.IsNullOrEmpty(proc)) return VideoPlayerKind.Generic;
-            string p = proc.ToLowerInvariant();
+            string p = ForegroundApp.NormalizeProc(proc);
+            if (string.IsNullOrEmpty(p)) return VideoPlayerKind.Generic;
             if (p == "chrome" || p == "msedge" || p == "firefox" || p == "brave" || p == "opera"
                 || p == "vivaldi" || p == "arc" || p == "360chrome" || p == "qqbrowser" || p == "waterfox")
                 return VideoPlayerKind.Browser;
@@ -176,7 +184,20 @@ namespace EdgePad
                 return VideoPlayerKind.Vlc;
             if (p == "mpv" || p == "mpvnet")
                 return VideoPlayerKind.Mpv;
-            if (p == "microsoft.media.player" || p == "video.ui" || p == "wmplayer")
+            // NormalizeProc 会去掉连字符：mpc-hc64 → mpchc64
+            if (p == "mpchc" || p == "mpchc64" || p == "mpcbe" || p == "mpcbe64")
+                return VideoPlayerKind.Mpc;
+            if (p == "kmplayer" || p == "kmplayer64" || p == "kmp")
+                return VideoPlayerKind.KmPlayer;
+            if (p == "qqplayer")
+                return VideoPlayerKind.QqPlayer;
+            if (p == "storm" || p == "stormplayer")
+                return VideoPlayerKind.Storm;
+            if (p == "xmp")
+                return VideoPlayerKind.Xmp;
+            if (p == "tvboxdesktop" || p == "tvbox")
+                return VideoPlayerKind.TvBoxDesktop;
+            if (p == "microsoft.media.player" || p == "video.ui" || p == "mediaplayer" || p == "wmplayer")
                 return VideoPlayerKind.SystemPlayer;
             if (p == "applicationframehost")
             {
@@ -225,6 +246,9 @@ namespace EdgePad
                 return VideoWebSite.TencentVideo;
             if (title.IndexOf("youtube", StringComparison.OrdinalIgnoreCase) >= 0)
                 return VideoWebSite.YouTube;
+            if (title.IndexOf("爱奇艺", StringComparison.OrdinalIgnoreCase) >= 0
+                || title.IndexOf("iqiyi", StringComparison.OrdinalIgnoreCase) >= 0)
+                return VideoWebSite.iQiyi;
             return VideoWebSite.Unknown;
         }
 
@@ -263,13 +287,29 @@ namespace EdgePad
             string fg = ForegroundApp.NormalizeProc(foregroundProc);
             if (string.IsNullOrEmpty(fg)) return true;
             string src = sourceAppId.ToLowerInvariant();
-            if (src.IndexOf(fg, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            string srcNorm = CompactId(src);
+            string fgNorm = CompactId(fg);
+            if (src.IndexOf(fg, StringComparison.OrdinalIgnoreCase) >= 0
+                || (fgNorm.Length > 0 && srcNorm.IndexOf(fgNorm, StringComparison.OrdinalIgnoreCase) >= 0)) return true;
             if (fg == "msedge" && src.IndexOf("edge", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             if (fg == "chrome" && src.IndexOf("chrome", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             if (fg == "firefox" && src.IndexOf("firefox", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             if (fg == "microsoft.media.player" && src.IndexOf("zunemusic", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             if (fg == "video.ui" && src.IndexOf("zunevideo", StringComparison.OrdinalIgnoreCase) >= 0) return true;
             return false;
+        }
+
+        /// <summary>只保留字母数字用于 AUMID 与进程名的宽松比对（com.tvbox.desktop ↔ tvboxdesktop）。</summary>
+        private static string CompactId(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            var sb = new System.Text.StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (char.IsLetterOrDigit(c)) sb.Append(char.ToLowerInvariant(c));
+            }
+            return sb.ToString();
         }
 
         private static bool IsSessionMatchingForeground(GlobalSystemMediaTransportControlsSession session)
@@ -1031,131 +1071,243 @@ namespace EdgePad
             }
         }
 
-        public static void PrevEpisode(string preset = "auto", bool dryRun = false)
+        // ===================== 上一集 / 下一集（按播放器分层适配） =====================
+
+        /// <summary>
+        /// 各播放器/网站的原生切集快捷键（纯函数，便于自检）。
+        /// 只对确认过默认键位的播放器返回按键，未确认的一律走无障碍按钮 / 媒体会话 / 媒体键，
+        /// 避免把 PgUp/PgDn 之类按键发到不该收它的程序里造成误操作。
+        /// </summary>
+        internal static bool TryEpisodeHotkey(VideoPlayerKind kind, VideoWebSite site, bool next,
+            out string chord, out bool bypassIme, out string label)
         {
-            var kind = DetectPlayer(preset);
-            var site = DetectWebSite(kind);
+            chord = null; bypassIme = false; label = null;
 
             if (site == VideoWebSite.Bilibili)
             {
-                EmitAction("video.prev", "Bilibili:[");
-                if (!dryRun) KeySender.SendChordBypassIme("[");
-                Post("上一集", "B站 · [", -1);
-                return;
+                chord = next ? "]" : "[";
+                bypassIme = true;
+                label = "B站 · " + chord;
+                return true;
             }
             if (site == VideoWebSite.YouTube)
             {
-                EmitAction("video.prev", "YouTube:Shift+P");
-                if (!dryRun) KeySender.SendChordBypassIme("Shift+P");
-                Post("上一集", "YouTube · Shift+P", -1);
-                return;
+                chord = next ? "Shift+N" : "Shift+P";
+                bypassIme = true;
+                label = "YouTube · " + chord;
+                return true;
+            }
+            if (site == VideoWebSite.iQiyi)
+            {
+                chord = next ? "Shift+N" : "Shift+P";
+                bypassIme = true;
+                label = "爱奇艺 · " + chord;
+                return true;
             }
             if (site == VideoWebSite.TencentVideo)
+                return false; // 腾讯视频网页版无原生切集键，改走页面按钮 / 媒体会话
+
+            switch (kind)
             {
-                EmitAction("video.prev.unsupported", "TencentVideo");
-                Post("腾讯视频网页版无切集键", "网站原生未提供上一集快捷键", -1);
-                return;
+                case VideoPlayerKind.PotPlayer:
+                    chord = next ? "PgDn" : "PgUp";
+                    label = "PotPlayer · " + chord;
+                    return true;
+                case VideoPlayerKind.Vlc:
+                    chord = next ? "N" : "P";
+                    bypassIme = true;
+                    label = "VLC · " + chord;
+                    return true;
+                case VideoPlayerKind.Mpv:
+                    chord = next ? "Shift+." : "Shift+,";
+                    bypassIme = true;
+                    label = "mpv · " + chord;
+                    return true;
+                case VideoPlayerKind.Mpc:
+                    chord = next ? "PgDn" : "PgUp";
+                    label = "MPC · " + chord;
+                    return true;
+                case VideoPlayerKind.KmPlayer:
+                    chord = next ? "PgDn" : "PgUp";
+                    label = "KMPlayer · " + chord;
+                    return true;
+                case VideoPlayerKind.QqPlayer:
+                    chord = next ? "PgDn" : "PgUp";
+                    label = "QQ影音 · " + chord;
+                    return true;
+                case VideoPlayerKind.Storm:
+                    chord = next ? "PgDn" : "PgUp";
+                    label = "暴风影音 · " + chord;
+                    return true;
+                case VideoPlayerKind.Xmp:
+                    chord = next ? "PgDn" : "PgUp";
+                    label = "迅雷影音 · " + chord;
+                    return true;
+                default:
+                    return false;
             }
+        }
 
-            EmitAction("video.prev", preset);
-            if (dryRun) return;
+        /// <summary>Windows Media Player 旧版（wmplayer）：Ctrl+B 上一项 / Ctrl+F 下一项。</summary>
+        private static bool IsLegacyWmp()
+        {
+            return string.Equals(ForegroundApp.NormalizeProc(GetForegroundProcessName()), "wmplayer", StringComparison.OrdinalIgnoreCase);
+        }
 
-            // 本地桌面播放器（PotPlayer/VLC/mpv）直接发前台原生切集键，避免被后台浏览器 SMTC 劫持
-            if (IsLocalDesktopPlayer(kind))
+        private static IntPtr GetForegroundRootHwnd()
+        {
+            try
             {
-                string key = kind == VideoPlayerKind.PotPlayer ? "PgUp"
-                           : kind == VideoPlayerKind.Vlc ? "P"
-                           : "Shift+,";
-                if (key == "P" || key == "Shift+,") KeySender.SendChordBypassIme(key);
-                else KeySender.SendChord(key);
-                Post("上一集", PlayerLabel(kind, site) + " · " + key, -1);
-                return;
+                IntPtr h = Native.GetForegroundWindow();
+                if (h == IntPtr.Zero) return IntPtr.Zero;
+                IntPtr root = Native.GetAncestor(h, 2); // GA_ROOT
+                return root != IntPtr.Zero ? root : h;
             }
+            catch { return IntPtr.Zero; }
+        }
 
-            Task.Run(() =>
-            {
-                var s = SessionBlocking();
-                if (s != null && IsSessionMatchingForeground(s))
-                {
-                    try
-                    {
-                        var op = s.TrySkipPreviousAsync().AsTask();
-                        if (op.Wait(1200) && op.Result)
-                        {
-                            Post("上一集", "媒体会话已切换", -1);
-                            return;
-                        }
-                    }
-                    catch { }
-                }
-                string fallback = "MediaPrev";
-                KeySender.SendChord(fallback);
-                Post("上一集", PlayerLabel(kind, site) + " · " + fallback, -1);
-            });
+        public static void PrevEpisode(string preset = "auto", bool dryRun = false)
+        {
+            SwitchEpisode(false, preset, dryRun);
         }
 
         public static void NextEpisode(string preset = "auto", bool dryRun = false)
         {
+            SwitchEpisode(true, preset, dryRun);
+        }
+
+        private static void SwitchEpisode(bool next, string preset, bool dryRun)
+        {
             var kind = DetectPlayer(preset);
             var site = DetectWebSite(kind);
+            string verb = next ? "video.next" : "video.prev";
+            string title = next ? "下一集" : "上一集";
+            string mediaKey = next ? "MediaNext" : "MediaPrev";
 
-            if (site == VideoWebSite.Bilibili)
+            // 0) 旧版 Windows Media Player：独立键位（仍归 SystemPlayer 以便其它功能保持原样）
+            if (kind == VideoPlayerKind.SystemPlayer && IsLegacyWmp())
             {
-                EmitAction("video.next", "Bilibili:]");
-                if (!dryRun) KeySender.SendChordBypassIme("]");
-                Post("下一集", "B站 · ]", -1);
-                return;
-            }
-            if (site == VideoWebSite.YouTube)
-            {
-                EmitAction("video.next", "YouTube:Shift+N");
-                if (!dryRun) KeySender.SendChordBypassIme("Shift+N");
-                Post("下一集", "YouTube · Shift+N", -1);
-                return;
-            }
-            if (site == VideoWebSite.TencentVideo)
-            {
-                EmitAction("video.next.unsupported", "TencentVideo");
-                Post("腾讯视频网页版无切集键", "网站原生未提供下一集快捷键", -1);
+                string wmpKey = next ? "Ctrl+F" : "Ctrl+B";
+                EmitAction(verb, "Wmp:" + wmpKey);
+                if (!dryRun) KeySender.SendChordBypassIme(wmpKey);
+                Post(title, "WMP · " + wmpKey, -1);
                 return;
             }
 
-            EmitAction("video.next", preset);
-            if (dryRun) return;
-
-            // 本地桌面播放器（PotPlayer/VLC/mpv）直接发前台原生切集键，避免被后台浏览器 SMTC 劫持
-            if (IsLocalDesktopPlayer(kind))
+            // 1) 播放器/网站自带快捷键
+            string chord, label;
+            bool bypassIme;
+            if (TryEpisodeHotkey(kind, site, next, out chord, out bypassIme, out label))
             {
-                string key = kind == VideoPlayerKind.PotPlayer ? "PgDn"
-                           : kind == VideoPlayerKind.Vlc ? "N"
-                           : "Shift+.";
-                if (key == "N" || key == "Shift+.") KeySender.SendChordBypassIme(key);
-                else KeySender.SendChord(key);
-                Post("下一集", PlayerLabel(kind, site) + " · " + key, -1);
+                string detail = (site != VideoWebSite.Unknown ? site.ToString() : kind.ToString()) + ":" + chord;
+                EmitAction(verb, detail);
+                if (!dryRun)
+                {
+                    if (bypassIme) KeySender.SendChordBypassIme(chord);
+                    else KeySender.SendChord(chord);
+                }
+                Post(title, label, -1);
                 return;
             }
 
+            // 2) 系统播放器：媒体会话优先，失败回落媒体键
+            if (kind == VideoPlayerKind.SystemPlayer)
+            {
+                EmitAction(verb, "SystemPlayer:SMTC");
+                if (dryRun) return;
+                Task.Run(() =>
+                {
+                    if (TrySmtcSkip(next))
+                    {
+                        Post(title, "媒体会话已切换", -1);
+                        return;
+                    }
+                    KeySender.SendChord(mediaKey);
+                    EmitAction(verb, mediaKey);
+                    Post(title, PlayerLabel(kind, site) + " · " + mediaKey, -1);
+                });
+                return;
+            }
+
+            // 3) 无快捷键的播放器（TVBox Desktop）/ 未知网页 / 通用应用：
+            //    无障碍按钮 →（TVBox 的 N/P 键）→ 媒体会话 → 媒体键
+            if (dryRun)
+            {
+                string btn = EpisodeUi.PrimaryName(next);
+                EmitAction(verb, (kind == VideoPlayerKind.TvBoxDesktop ? "TvBoxDesktop:UIA:" : "UI:") + btn);
+                return;
+            }
+            RunUiEpisode(next, kind, site, title, verb, mediaKey);
+        }
+
+        private static void RunUiEpisode(bool next, VideoPlayerKind kind, VideoWebSite site,
+            string title, string verb, string mediaKey)
+        {
+            if (System.Threading.Interlocked.CompareExchange(ref _uiEpisodeBusy, 1, 0) != 0) return;
             Task.Run(() =>
             {
-                var s = SessionBlocking();
-                if (s != null && IsSessionMatchingForeground(s))
+                try
                 {
+                    bool ok = false;
                     try
                     {
-                        var op = s.TrySkipNextAsync().AsTask();
-                        if (op.Wait(1200) && op.Result)
-                        {
-                            Post("下一集", "媒体会话已切换", -1);
-                            return;
-                        }
+                        IntPtr hwnd = GetForegroundRootHwnd();
+                        ok = EpisodeUi.TryInvoke(hwnd, next);
                     }
-                    catch { }
+                    catch { ok = false; }
+
+                    if (ok)
+                    {
+                        string btn = EpisodeUi.PrimaryName(next);
+                        EmitAction(verb, (kind == VideoPlayerKind.TvBoxDesktop ? "TvBoxDesktop" : "UI") + ":" + btn);
+                        string label = kind == VideoPlayerKind.TvBoxDesktop
+                            ? "TVBox Desktop · 播放列表按钮"
+                            : (kind == VideoPlayerKind.Browser || kind == VideoPlayerKind.GlobalSpeed
+                                ? PlayerLabel(kind, site) + " · 播放器按钮"
+                                : "播放器按钮");
+                        Post(title, label, -1);
+                        return;
+                    }
+
+                    if (kind == VideoPlayerKind.TvBoxDesktop)
+                    {
+                        // 另一支 TVBox Desktop（非 Tauri 2 / 旧版）支持 N 下一集、P 上一集
+                        string key = next ? "N" : "P";
+                        KeySender.SendChordBypassIme(key);
+                        EmitAction(verb, "TvBoxDesktop:" + key);
+                        Post(title, "TVBox Desktop · " + key, -1);
+                        return;
+                    }
+
+                    if (TrySmtcSkip(next))
+                    {
+                        EmitAction(verb, "SMTC");
+                        Post(title, "媒体会话已切换", -1);
+                        return;
+                    }
+
+                    KeySender.SendChord(mediaKey);
+                    EmitAction(verb, mediaKey);
+                    Post(title, PlayerLabel(kind, site) + " · " + mediaKey, -1);
                 }
-                string fallback = "MediaNext";
-                KeySender.SendChord(fallback);
-                Post("下一集", PlayerLabel(kind, site) + " · " + fallback, -1);
+                catch { }
+                finally { System.Threading.Interlocked.Exchange(ref _uiEpisodeBusy, 0); }
             });
         }
+
+        private static bool TrySmtcSkip(bool next)
+        {
+            try
+            {
+                var s = SessionBlocking();
+                if (s == null || !IsSessionMatchingForeground(s)) return false;
+                var op = (next ? s.TrySkipNextAsync() : s.TrySkipPreviousAsync()).AsTask();
+                return op.Wait(1200) && op.Result;
+            }
+            catch { return false; }
+        }
+
+        private static int _uiEpisodeBusy;
 
         private static string PlayerLabel(VideoPlayerKind kind, VideoWebSite site = VideoWebSite.Unknown)
         {
@@ -1164,6 +1316,7 @@ namespace EdgePad
                 if (site == VideoWebSite.Bilibili) return "B站";
                 if (site == VideoWebSite.TencentVideo) return "腾讯视频";
                 if (site == VideoWebSite.YouTube) return "YouTube";
+                if (site == VideoWebSite.iQiyi) return "爱奇艺";
                 return "浏览器";
             }
             switch (kind)
@@ -1173,6 +1326,12 @@ namespace EdgePad
                 case VideoPlayerKind.Vlc: return "VLC";
                 case VideoPlayerKind.Mpv: return "mpv";
                 case VideoPlayerKind.SystemPlayer: return "系统播放器";
+                case VideoPlayerKind.Mpc: return "MPC";
+                case VideoPlayerKind.KmPlayer: return "KMPlayer";
+                case VideoPlayerKind.QqPlayer: return "QQ影音";
+                case VideoPlayerKind.Storm: return "暴风影音";
+                case VideoPlayerKind.Xmp: return "迅雷影音";
+                case VideoPlayerKind.TvBoxDesktop: return "TVBox Desktop";
                 default: return "通用";
             }
         }

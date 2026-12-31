@@ -129,6 +129,17 @@ namespace EdgePad
             return sb.ToString().Trim();
         }
 
+        /// <summary>只有修饰键的组合（如 Ctrl+Alt），用于录制“纯修饰键”组合。</summary>
+        public static string ModifierChord(bool ctrl, bool shift, bool alt, bool win)
+        {
+            var sb = new StringBuilder();
+            if (ctrl) sb.Append("Ctrl+");
+            if (shift) sb.Append("Shift+");
+            if (alt) sb.Append("Alt+");
+            if (win) sb.Append("Win+");
+            return sb.Length > 0 ? sb.ToString(0, sb.Length - 1) : "";
+        }
+
         /// <summary>拆 "Ctrl+Shift+C"。任何一段解析不出来就整条判为无效，避免发出半截键。</summary>
         public static bool TryParse(string spec, out List<ushort> mods, out ushort key)
         {

@@ -1435,6 +1435,294 @@ namespace EdgePad
             }, "吸附=" + snapFollowTarget.SnapApplies + " 指针=("
                + snapFollowTarget.LastCursorX + "," + snapFollowTarget.LastCursorY + ")");
 
+            // CE 窗口调整键（AltSnap 式：按住自定义按键/组合键 + 拖动窗口手势 = 调整窗口大小）
+            CheckBool(sb, "窗口调整键配置（自定义按键/多键组合）与按键检测", () =>
+            {
+                return DragResizeModifier.Normalize(null) == "Alt"
+                    && DragResizeModifier.Normalize("  ") == "Alt"
+                    && DragResizeModifier.Normalize(" alt ") == "Alt"
+                    && DragResizeModifier.Normalize("ctrl") == "Ctrl"
+                    && DragResizeModifier.Normalize("shift") == "Shift"
+                    && DragResizeModifier.Normalize("win") == "Win"
+                    && DragResizeModifier.Normalize("Ctrl+Alt") == "Ctrl+Alt"
+                    && DragResizeModifier.Normalize(" alt + ctrl ") == "Ctrl+Alt"
+                    && DragResizeModifier.Normalize("Alt+Ctrl+Alt") == "Ctrl+Alt"
+                    && DragResizeModifier.Normalize("F6") == "F6"
+                    && DragResizeModifier.Normalize("Ctrl+Shift+F6") == "Ctrl+Shift+F6"
+                    && DragResizeModifier.Normalize("Shift+F6+Ctrl") == "Ctrl+Shift+F6"
+                    && DragResizeModifier.Normalize("Ctrl+Menu") == "Ctrl+Alt"
+                    && DragResizeModifier.Normalize("RWin+A") == "Win+A"
+                    && DragResizeModifier.Normalize("none") == "none"
+                    && DragResizeModifier.Normalize("不启用") == "none"
+                    && DragResizeModifier.Normalize("bogus") == "none"
+                    && DragResizeModifier.Normalize("Ctrl+") == "none"
+                    && DragResizeModifier.DisplayName("Alt") == "Alt"
+                    && DragResizeModifier.DisplayName("ctrl+alt") == "Ctrl+Alt"
+                    && DragResizeModifier.DisplayName("F6") == "F6"
+                    && DragResizeModifier.DisplayName("none") == "不启用"
+                    && DragResizeModifier.IsHeld("alt", vk => vk == 0xA4)
+                    && DragResizeModifier.IsHeld("alt", vk => vk == 0xA5)
+                    && DragResizeModifier.IsHeld("ctrl", vk => vk == 0xA3)
+                    && DragResizeModifier.IsHeld("shift", vk => vk == 0xA0)
+                    && DragResizeModifier.IsHeld("win", vk => vk == 0x5C)
+                    && DragResizeModifier.IsHeld("Ctrl+Alt", vk => vk == 0xA2 || vk == 0xA5)
+                    && !DragResizeModifier.IsHeld("Ctrl+Alt", vk => vk == 0xA2)
+                    && !DragResizeModifier.IsHeld("Ctrl+Alt", vk => vk == 0xA5)
+                    && DragResizeModifier.IsHeld("Ctrl+Shift+F6", vk => vk == 0xA2 || vk == 0xA0 || vk == 0x75)
+                    && !DragResizeModifier.IsHeld("Ctrl+Shift+F6", vk => vk == 0xA2 || vk == 0xA0)
+                    && DragResizeModifier.IsHeld("F6", vk => vk == 0x75)
+                    && !DragResizeModifier.IsHeld("F6", vk => vk == 0x76)
+                    && !DragResizeModifier.IsHeld("none", vk => true)
+                    && !DragResizeModifier.IsHeld("alt", vk => false)
+                    && !DragResizeModifier.IsHeld("alt", null)
+                    && KeyNames.ModifierChord(true, false, true, false) == "Ctrl+Alt"
+                    && KeyNames.ModifierChord(false, true, false, true) == "Shift+Win"
+                    && KeyNames.ModifierChord(false, false, false, false) == ""
+                    && DragResizeModifier.Normalize(KeyNames.ModifierChord(true, false, true, false)) == "Ctrl+Alt";
+            }, "调整键归一化/显示名/按键检测不正确");
+
+            CheckBool(sb, "窗口缩放几何计算", () =>
+            {
+                int eLeft = WindowResizeMath.ClassifyEdges(105, 300, 100, 100, 600, 400);
+                int eCorner = WindowResizeMath.ClassifyEdges(695, 495, 100, 100, 600, 400);
+                int eCenter = WindowResizeMath.ClassifyEdges(400, 300, 100, 100, 600, 400);
+                int eTop = WindowResizeMath.ClassifyEdges(400, 105, 100, 100, 600, 400);
+
+                int x, y, w, h;
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeTop,
+                    100, 100, 600, 400, -50, -30, out x, out y, out w, out h);
+                bool cornerOk = x == 50 && y == 70 && w == 650 && h == 430;
+
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom,
+                    100, 100, 600, 400, -5000, -5000, out x, out y, out w, out h);
+                bool clampRightOk = w == WindowResizeMath.MinWidth && h == WindowResizeMath.MinHeight
+                    && x == 100 && y == 100;
+
+                WindowResizeMath.ApplyResize(WindowResizeMath.EdgeLeft | WindowResizeMath.EdgeTop,
+                    100, 100, 600, 400, 5000, 5000, out x, out y, out w, out h);
+                bool clampLeftOk = w == WindowResizeMath.MinWidth && h == WindowResizeMath.MinHeight
+                    && x == 700 - WindowResizeMath.MinWidth && y == 500 - WindowResizeMath.MinHeight;
+
+                return eLeft == WindowResizeMath.EdgeLeft
+                    && eCorner == (WindowResizeMath.EdgeRight | WindowResizeMath.EdgeBottom)
+                    && eCenter == 0 && eTop == WindowResizeMath.EdgeTop
+                    && cornerOk && clampRightOk && clampLeftOk
+                    && WindowResizeMath.DirectionalEdges(50, 10) == WindowResizeMath.EdgeRight
+                    && WindowResizeMath.DirectionalEdges(-50, 10) == WindowResizeMath.EdgeLeft
+                    && WindowResizeMath.DirectionalEdges(10, 50) == WindowResizeMath.EdgeBottom
+                    && WindowResizeMath.DirectionalEdges(10, -50) == WindowResizeMath.EdgeTop
+                    && WindowResizeMath.DirectionalEdges(0, 0) == 0;
+            }, "边缘/方向判定或缩放夹取结果不正确");
+
+            // CE1 三指拖动窗口 + 按住调整键（默认 Alt）→ 靠近左边缘起拖改为缩放窗口，不移动窗口、不吸附
+            var resize3Target = new FakeTarget { CursorX0 = 105, CursorY0 = 300, PendingZone = SnapZone.Right };
+            CheckBool(sb, "三指拖动窗口按住 Alt 变为左边缘缩放", () =>
+            {
+                long tr3 = 1000;
+                Play(e =>
+                {
+                    e.Target = resize3Target;
+                    e.DragResizeKeyHeld = k => k == "Alt";
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tr3 += 80;
+                    Feed(e, 3, 900, 600); tr3 += 10;
+                    Feed(e, 3, 1080, 600); tr3 += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tr3);
+                return resize3Target.SetRects >= 1 && resize3Target.Moves == 0
+                    && resize3Target.WinX == 200 && resize3Target.WinY == 100
+                    && resize3Target.WinW == 500 && resize3Target.WinH == 400
+                    && resize3Target.SnapApplies == 0;
+            }, "缩放=" + resize3Target.SetRects + " 移动=" + resize3Target.Moves
+               + " 窗口=(" + resize3Target.WinX + "," + resize3Target.WinY + ","
+               + resize3Target.WinW + "×" + resize3Target.WinH + ") 吸附=" + resize3Target.SnapApplies);
+
+            // CE2 未按调整键（配置的是 Ctrl，实际按着 Alt）仍为普通拖动窗口；并确认探针收到的是规范化后的键名
+            var noResizeTarget = new FakeTarget { CursorX0 = 105, CursorY0 = 300 };
+            CheckBool(sb, "按键不匹配时仍为普通拖动窗口", () =>
+            {
+                long tnr = 1000;
+                string seenKey = null;
+                Play(e =>
+                {
+                    e.Target = noResizeTarget;
+                    e.S.WindowDragResizeKey = " ctrl ";
+                    e.DragResizeKeyHeld = k => { seenKey = k; return k == "Alt"; };
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tnr += 80;
+                    Feed(e, 3, 900, 600); tnr += 10;
+                    Feed(e, 3, 1080, 600); tnr += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tnr);
+                return seenKey == "Ctrl"
+                    && noResizeTarget.SetRects == 0 && noResizeTarget.Moves >= 1
+                    && noResizeTarget.WinX == 200 && noResizeTarget.WinY == 100
+                    && noResizeTarget.WinW == 600 && noResizeTarget.WinH == 400;
+            }, "缩放=" + noResizeTarget.SetRects + " 移动=" + noResizeTarget.Moves
+               + " 窗口=(" + noResizeTarget.WinX + "," + noResizeTarget.WinY + ","
+               + noResizeTarget.WinW + "×" + noResizeTarget.WinH + ")");
+
+            // CE3 最大化窗口按住调整键拖动：先还原，再按拖动方向（向右 → 右边）缩放
+            var resizeMaxTarget = new FakeTarget
+            {
+                CursorX0 = 300, CursorY0 = 300, Maximized = true,
+                WinX = 0, WinY = 0, WinW = 1000, WinH = 1000
+            };
+            CheckBool(sb, "最大化窗口按住调整键先还原再按方向缩放", () =>
+            {
+                long trm = 1000;
+                Play(e =>
+                {
+                    e.Target = resizeMaxTarget;
+                    e.DragResizeKeyHeld = k => k == "Alt";
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); trm += 80;
+                    Feed(e, 3, 900, 600); trm += 10;
+                    Feed(e, 3, 1080, 600); trm += 10;   // 首帧：检测到最大化 → 还原并以当前质心为基准
+                    Feed(e, 3, 1170, 600); trm += 10;   // +50px：中心起拖 → 右边拉伸
+                    Feed(e, 0, 0, 0);
+                }, null, () => trm);
+                return resizeMaxTarget.Restores == 1 && resizeMaxTarget.Moves == 0
+                    && resizeMaxTarget.WinX == 150 && resizeMaxTarget.WinY == 120
+                    && resizeMaxTarget.WinW == 570 && resizeMaxTarget.WinH == 360;
+            }, "还原=" + resizeMaxTarget.Restores + " 缩放=" + resizeMaxTarget.SetRects
+               + " 窗口=(" + resizeMaxTarget.WinX + "," + resizeMaxTarget.WinY + ","
+               + resizeMaxTarget.WinW + "×" + resizeMaxTarget.WinH + ")");
+
+            // CE4 五指拖动窗口 + 按住调整键同样进入缩放，且不改位置、不吸附
+            var resize5Target = new FakeTarget { CursorX0 = 105, CursorY0 = 300, PendingZone = SnapZone.Left };
+            CheckBool(sb, "五指拖动窗口按住调整键变为缩放", () =>
+            {
+                long tr5 = 1000;
+                Play(e =>
+                {
+                    e.Target = resize5Target;
+                    e.DragResizeKeyHeld = k => k == "Alt";
+                    e.S.Set("PAD.drag", Actions.FromPreset("windowdrag"));
+                    FeedSpread(e, 900, 600, 150); tr5 += 160;
+                    FeedSpread(e, 900, 600, 150); tr5 += 10;
+                    FeedSpread(e, 1080, 600, 150); tr5 += 10;
+                    Feed(e, 0, 0, 0);
+                }, null, () => tr5);
+                return resize5Target.SetRects >= 1 && resize5Target.Moves == 0
+                    && resize5Target.WinX == 200 && resize5Target.WinY == 100
+                    && resize5Target.WinW == 500 && resize5Target.WinH == 400
+                    && resize5Target.SnapApplies == 0;
+            }, "缩放=" + resize5Target.SetRects + " 移动=" + resize5Target.Moves
+               + " 窗口=(" + resize5Target.WinX + "," + resize5Target.WinY + ","
+               + resize5Target.WinW + "×" + resize5Target.WinH + ") 吸附=" + resize5Target.SnapApplies);
+
+            // CF 三指拖动触发后抬起两根手指，剩下一指可继续拖动；换回三指不跳变；全部抬离才结束
+            var liftTarget = new FakeTarget();
+            CheckBool(sb, "三指拖动抬指后剩一指继续拖动", () =>
+            {
+                long tl = 1000;
+                Play(e =>
+                {
+                    e.Target = liftTarget;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tl += 80;
+                    Feed(e, 3, 900, 600); tl += 10;          // 抓取 (100,100)
+                    Feed(e, 3, 1080, 600); tl += 10;         // 三指拖动 → 200
+                    FeedContacts(e, 0, 1080, 600); tl += 10; // 抬到一指：基准重定位在 200
+                    FeedContacts(e, 0, 1170, 600); tl += 10; // 一指继续拖 50px → 250
+                    Feed(e, 3, 1170, 600); tl += 10;         // 换回三指：基准重定位，不跳变
+                    Feed(e, 3, 1260, 600); tl += 10;         // 三指继续拖 50px → 300
+                    Feed(e, 0, 0, 0);                        // 全部抬离才结束
+                    FeedContacts(e, 0, 1400, 600); tl += 10; // 结束后不再移动
+                }, null, () => tl);
+                return liftTarget.LastX == 300 && liftTarget.LastY == 100
+                    && liftTarget.Moves >= 4 && liftTarget.SnapApplies == 0;
+            }, "末位置=(" + liftTarget.LastX + "," + liftTarget.LastY + ") 移动=" + liftTarget.Moves);
+
+            // CF2 关闭「三指拖动抬指续拖」开关：抬指后不再继续拖动
+            var liftOffTarget = new FakeTarget();
+            CheckBool(sb, "关闭抬指续拖后抬指即停止拖动", () =>
+            {
+                long tlo = 1000;
+                Play(e =>
+                {
+                    e.Target = liftOffTarget;
+                    e.S.ThreeFingerLiftContinue = false;
+                    e.S.Set("PAD.drag3", Actions.FromPreset("windowdrag"));
+                    Feed(e, 3, 900, 600); tlo += 80;
+                    Feed(e, 3, 900, 600); tlo += 10;
+                    Feed(e, 3, 1080, 600); tlo += 10;         // → 200
+                    FeedContacts(e, 0, 1170, 600); tlo += 10; // 抬起两指（50ms 丢指窗内保持）
+                    FeedContacts(e, 0, 1260, 600); tlo += 80; // 超过丢指窗且不足三指 → 结束拖动
+                }, null, () => tlo);
+                return liftOffTarget.LastX == 200 && liftOffTarget.Moves == 1;
+            }, "末位置=(" + liftOffTarget.LastX + "," + liftOffTarget.LastY + ") 移动=" + liftOffTarget.Moves);
+
+            // CG 鼠标左键：双击（两批按下/抬起，间隔 45ms 同队列发送）与按住/松开切换
+            CheckBool(sb, "鼠标左键双击与按住切换预设", () =>
+            {
+                var dbl = MouseAction.BuildClick("leftdouble");
+                bool batchOk = dbl != null && dbl.Length == 4;
+                if (batchOk)
+                {
+                    uint[] flags = { 0x0002, 0x0004, 0x0002, 0x0004 };
+                    for (int i = 0; i < 4; i++)
+                        if (dbl[i].type != 0 || dbl[i].u.mi.dwFlags != flags[i]) { batchOk = false; break; }
+                }
+                var p1 = Actions.FromPreset("mouse.leftdouble");
+                var p2 = Actions.FromPreset("mouse.lefthold");
+                return batchOk
+                    && MouseAction.IsValid("leftdouble") && MouseAction.IsValid("lefthold")
+                    && MouseAction.IsHoldToggle("lefthold") && !MouseAction.IsHoldToggle("leftdouble")
+                    && MouseAction.DisplayName("leftdouble") == "鼠标左键双击"
+                    && MouseAction.DisplayName("lefthold") == "按住/松开鼠标左键"
+                    && MouseAction.BuildClick("lefthold") == null
+                    && !MouseAction.LeftHeld
+                    && p1 != null && p1.Kind == "mouse" && p1.Value == "leftdouble"
+                    && p2 != null && p2.Kind == "mouse" && p2.Value == "lefthold";
+            }, "双击批次/预设/按键状态不正确");
+
+            // CH 方案导出导入保留窗口调整键、抬指续拖开关、自动视频模式按程序规则与新增鼠标动作
+            CheckBool(sb, "方案往返保留窗口调整键、抬指续拖与自动视频模式规则", () =>
+            {
+                var s1 = Settings.CreateDefault();
+                s1.WindowDragResizeKey = " ctrl + alt ";
+                s1.ThreeFingerLiftContinue = false;
+                s1.VideoAutoEnable = true;
+                s1.VideoAutoRules = new List<VideoAutoRule>
+                {
+                    new VideoAutoRule { Process = " msedge.exe ", Trigger = SceneTriggerModes.Fullscreen },
+                    new VideoAutoRule { Process = "potplayermini64", Trigger = SceneTriggerModes.MaximizedOrFullscreen }
+                };
+                s1.Set("L.tap2", Actions.FromPreset("mouse.leftdouble"));
+                string json = GestureProfile.FromSettings(s1).ToJson();
+                var parsed = GestureProfile.Parse(json);
+                if (parsed == null) return false;
+                var s2 = Settings.CreateDefault();
+                parsed.ApplyTo(s2);
+                bool roundTrip = s2.WindowDragResizeKey == "Ctrl+Alt" && !s2.ThreeFingerLiftContinue
+                    && s2.Get("L.tap2") != null && s2.Get("L.tap2").Kind == "mouse"
+                    && s2.Get("L.tap2").Value == "leftdouble"
+                    && s2.VideoAutoEnable && s2.VideoAutoRules != null && s2.VideoAutoRules.Count == 2
+                    && s2.VideoAutoRules[0].Process == "msedge"
+                    && s2.VideoAutoRules[0].Trigger == SceneTriggerModes.Fullscreen
+                    && s2.VideoAutoRules[1].Process == "potplayermini64"
+                    && s2.VideoAutoRules[1].Trigger == SceneTriggerModes.MaximizedOrFullscreen;
+
+                // 旧版方案文件（只有 VideoAutoProcesses + VideoAutoTrigger，没有 VideoAutoRules）导入时自动换算为按程序规则
+                string legacyJson = "{"
+                    + "\"App\":\"EdgePad\",\"Kind\":\"gesture-profile\",\"Version\":1,"
+                    + "\"Bindings\":{},\"VideoAutoEnable\":true,"
+                    + "\"VideoAutoTrigger\":\"maximized_or_fullscreen\","
+                    + "\"VideoAutoProcesses\":[\"msedge\",\"PotPlayerMini64.exe\"]"
+                    + "}";
+                var legacy = GestureProfile.Parse(legacyJson);
+                var s3 = Settings.CreateDefault();
+                legacy.ApplyTo(s3);
+                bool legacyOk = s3.VideoAutoEnable && s3.VideoAutoRules != null && s3.VideoAutoRules.Count == 2
+                    && s3.VideoAutoRules[0].Process == "msedge"
+                    && s3.VideoAutoRules[0].Trigger == SceneTriggerModes.MaximizedOrFullscreen
+                    && s3.VideoAutoRules[1].Process == "potplayermini64"
+                    && s3.VideoAutoRules[1].Trigger == SceneTriggerModes.MaximizedOrFullscreen;
+                return roundTrip && legacyOk;
+            }, "方案往返后设置丢失、自动视频模式规则丢失或旧版方案规则未迁移");
+
             // CD 三指拖动：绑定模拟左键拖拽（按下 → 移动 → 抬手接力超时后抬起）
             var threeMouseTarget = new FakeTarget();
             CheckBool(sb, "三指模拟左键拖拽", () =>
@@ -2917,8 +3205,11 @@ namespace EdgePad
                     // 3. 视频模式页独立自动联动规则（无需创建情景方案）
                     s.SceneProfiles.Clear();
                     s.VideoAutoEnable = true;
-                    s.VideoAutoTrigger = SceneTriggerModes.Fullscreen;
-                    s.VideoAutoProcesses = new List<string> { "potplayermini64", "msedge" };
+                    s.VideoAutoRules = new List<VideoAutoRule>
+                    {
+                        new VideoAutoRule { Process = "potplayermini64", Trigger = SceneTriggerModes.Fullscreen },
+                        new VideoAutoRule { Process = "msedge", Trigger = SceneTriggerModes.Fullscreen }
+                    };
 
                     var fsMatch = new ForegroundWindowState { Hwnd = new IntPtr(301), ProcessName = "potplayermini64", IsFullscreen = true };
                     SceneManager.Evaluate(s, fsMatch, dryRun: true);
@@ -2936,6 +3227,201 @@ namespace EdgePad
                     VideoMode.Set(origVideo);
                 }
             }, "锁定带视频模式的方案无法在 EdgePad 窗口内解除，或视频模式独立自动联动异常");
+
+            CheckBool(sb, "视频模式按程序设置触发条件（仅全屏 / 最大化或全屏）与旧版配置迁移", () =>
+            {
+                bool origVideo = VideoMode.On;
+                SceneManager.ResetRuntime();
+                VideoMode.Set(false);
+                try
+                {
+                    var s = Settings.CreateDefault();
+                    s.SceneProfiles.Clear();
+                    s.VideoAutoEnable = true;
+                    s.VideoAutoRules = new List<VideoAutoRule>
+                    {
+                        new VideoAutoRule { Process = " msedge.exe ", Trigger = "fullscreen" },
+                        new VideoAutoRule { Process = "potplayermini64", Trigger = SceneTriggerModes.MaximizedOrFullscreen },
+                        new VideoAutoRule { Process = "", Trigger = SceneTriggerModes.Fullscreen }
+                    };
+                    var norm = VideoAutoRule.NormalizeList(s.VideoAutoRules);
+                    bool normOk = norm.Count == 3
+                        && norm[0].Process == "msedge" && norm[0].Trigger == SceneTriggerModes.Fullscreen
+                        && norm[1].Process == "potplayermini64" && norm[1].Trigger == SceneTriggerModes.MaximizedOrFullscreen
+                        && norm[2].Process == "" && norm[2].Trigger == SceneTriggerModes.Fullscreen
+                        && VideoAutoRule.TriggerDisplayName("maximized") == "窗口最大化（或全屏）时"
+                        && VideoAutoRule.TriggerDisplayName("bogus") == "仅窗口全屏时";
+
+                    // 浏览器专属规则 = 仅全屏：最大化不触发，全屏触发
+                    var edgeMax = new ForegroundWindowState { Hwnd = new IntPtr(401), ProcessName = "msedge", IsMaximized = true };
+                    var edgeFs = new ForegroundWindowState { Hwnd = new IntPtr(402), ProcessName = "msedge", IsFullscreen = true };
+                    bool edgeOk = !SceneManager.MatchVideoAutoRules(norm, edgeMax) && SceneManager.MatchVideoAutoRules(norm, edgeFs);
+
+                    // PotPlayer 专属规则 = 最大化或全屏：最大化即触发
+                    var potMax = new ForegroundWindowState { Hwnd = new IntPtr(403), ProcessName = "potplayermini64", IsMaximized = true };
+                    bool potOk = SceneManager.MatchVideoAutoRules(norm, potMax);
+
+                    // 未单独列出的程序走任意程序默认规则（仅全屏）
+                    var noteMax = new ForegroundWindowState { Hwnd = new IntPtr(404), ProcessName = "notepad", IsMaximized = true };
+                    var noteFs = new ForegroundWindowState { Hwnd = new IntPtr(405), ProcessName = "notepad", IsFullscreen = true };
+                    bool defaultOk = !SceneManager.MatchVideoAutoRules(norm, noteMax)
+                        && SceneManager.MatchVideoAutoRules(norm, noteFs);
+
+                    // 专属规则存在但状态不满足时，不回落到任意程序默认规则
+                    var noFallbackRules = new List<VideoAutoRule>
+                    {
+                        new VideoAutoRule { Process = "msedge", Trigger = SceneTriggerModes.Fullscreen },
+                        new VideoAutoRule { Process = "", Trigger = SceneTriggerModes.MaximizedOrFullscreen }
+                    };
+                    bool noFallback = !SceneManager.MatchVideoAutoRules(noFallbackRules, edgeMax);
+
+                    // 旧版配置迁移：全局 maximized_or_fullscreen + 进程列表 → 每个程序一条规则
+                    var legacy = Settings.CreateDefault();
+                    legacy.VideoAutoEnable = true;
+                    legacy.VideoAutoTrigger = SceneTriggerModes.MaximizedOrFullscreen;
+                    legacy.VideoAutoProcesses = new List<string> { "PotPlayerMini64.EXE", "msedge", "msedge" };
+                    legacy.VideoAutoRules = new List<VideoAutoRule>();
+                    Settings.MigrateVideoAutoRules(legacy);
+                    bool legacyOk = legacy.VideoAutoRules.Count == 2
+                        && legacy.VideoAutoRules[0].Process == "potplayermini64"
+                        && legacy.VideoAutoRules[0].Trigger == SceneTriggerModes.MaximizedOrFullscreen
+                        && legacy.VideoAutoRules[1].Process == "msedge"
+                        && legacy.VideoAutoRules[1].Trigger == SceneTriggerModes.MaximizedOrFullscreen
+                        && legacy.VideoAutoProcesses.Count == 0
+                        && legacy.VideoAutoTrigger == SceneTriggerModes.Fullscreen;
+
+                    // 旧版未指定程序（旧 JSON 没有 VideoAutoRules 字段，保留默认初始规则）：沿用旧触发条件
+                    var legacyAny = Settings.CreateDefault();
+                    legacyAny.VideoAutoTrigger = SceneTriggerModes.Fullscreen;
+                    legacyAny.VideoAutoProcesses = new List<string>();
+                    Settings.MigrateVideoAutoRules(legacyAny);
+                    bool legacyAnyOk = legacyAny.VideoAutoRules.Count == 1
+                        && legacyAny.VideoAutoRules[0].Process == ""
+                        && legacyAny.VideoAutoRules[0].Trigger == SceneTriggerModes.Fullscreen;
+
+                    // 实际联动：msedge 最大化不自动进视频模式，全屏才进；切走后退出；PotPlayer 最大化即进
+                    s.VideoAutoRules = new List<VideoAutoRule>
+                    {
+                        new VideoAutoRule { Process = "msedge", Trigger = SceneTriggerModes.Fullscreen },
+                        new VideoAutoRule { Process = "potplayermini64", Trigger = SceneTriggerModes.MaximizedOrFullscreen }
+                    };
+                    s.VideoAutoEnable = true;
+                    SceneManager.Evaluate(s, edgeMax, dryRun: true);
+                    bool noOnMax = !VideoMode.On;
+                    SceneManager.Evaluate(s, edgeFs, dryRun: true);
+                    bool onFs = VideoMode.On && SceneManager.VideoAutoActivated;
+                    SceneManager.Evaluate(s, new ForegroundWindowState { Hwnd = new IntPtr(406), ProcessName = "notepad" }, dryRun: true);
+                    bool exited = !VideoMode.On;
+                    SceneManager.Evaluate(s, new ForegroundWindowState { Hwnd = new IntPtr(407), ProcessName = "potplayermini64", IsMaximized = true }, dryRun: true);
+                    bool onPotMax = VideoMode.On && SceneManager.VideoAutoActivated;
+
+                    return normOk && edgeOk && potOk && defaultOk && noFallback
+                        && legacyOk && legacyAnyOk && noOnMax && onFs && exited && onPotMax;
+                }
+                finally
+                {
+                    SceneManager.ResetRuntime();
+                    VideoMode.Set(origVideo);
+                }
+            }, "按程序触发/默认规则优先级/旧版迁移或自动联动结果不正确");
+
+            CheckBool(sb, "上一集/下一集适配：桌面播放器快捷键、TVBox Desktop、爱奇艺与通用回退策略", () =>
+            {
+                string chord, label; bool bypass;
+                bool pot = VideoMode.TryEpisodeHotkey(VideoPlayerKind.PotPlayer, VideoWebSite.Unknown, true, out chord, out bypass, out label)
+                    && chord == "PgDn" && !bypass && label == "PotPlayer · PgDn";
+                bool potPrev = VideoMode.TryEpisodeHotkey(VideoPlayerKind.PotPlayer, VideoWebSite.Unknown, false, out chord, out bypass, out label)
+                    && chord == "PgUp";
+                bool vlc = VideoMode.TryEpisodeHotkey(VideoPlayerKind.Vlc, VideoWebSite.Unknown, false, out chord, out bypass, out label)
+                    && chord == "P" && bypass;
+                bool mpv = VideoMode.TryEpisodeHotkey(VideoPlayerKind.Mpv, VideoWebSite.Unknown, true, out chord, out bypass, out label)
+                    && chord == "Shift+." && bypass;
+                bool mpc = VideoMode.TryEpisodeHotkey(VideoPlayerKind.Mpc, VideoWebSite.Unknown, true, out chord, out bypass, out label)
+                    && chord == "PgDn";
+                bool km = VideoMode.TryEpisodeHotkey(VideoPlayerKind.KmPlayer, VideoWebSite.Unknown, false, out chord, out bypass, out label)
+                    && chord == "PgUp";
+                bool qq = VideoMode.TryEpisodeHotkey(VideoPlayerKind.QqPlayer, VideoWebSite.Unknown, true, out chord, out bypass, out label)
+                    && chord == "PgDn";
+                bool storm = VideoMode.TryEpisodeHotkey(VideoPlayerKind.Storm, VideoWebSite.Unknown, false, out chord, out bypass, out label)
+                    && chord == "PgUp";
+                bool xmp = VideoMode.TryEpisodeHotkey(VideoPlayerKind.Xmp, VideoWebSite.Unknown, true, out chord, out bypass, out label)
+                    && chord == "PgDn";
+                bool iqiyi = VideoMode.TryEpisodeHotkey(VideoPlayerKind.Browser, VideoWebSite.iQiyi, false, out chord, out bypass, out label)
+                    && chord == "Shift+P" && bypass;
+                bool tvboxNoKey = !VideoMode.TryEpisodeHotkey(VideoPlayerKind.TvBoxDesktop, VideoWebSite.Unknown, true, out chord, out bypass, out label);
+                bool tencentNoKey = !VideoMode.TryEpisodeHotkey(VideoPlayerKind.Browser, VideoWebSite.TencentVideo, true, out chord, out bypass, out label);
+
+                bool uiNames = EpisodeUi.NameMatches("下一集", true) && EpisodeUi.NameMatches("上一集", false)
+                    && EpisodeUi.NameMatches("Next Episode", true) && EpisodeUi.NameMatches("Previous video", false)
+                    && EpisodeUi.PrimaryName(true) == "下一集" && EpisodeUi.PrimaryName(false) == "上一集"
+                    && !EpisodeUi.NameMatches("下一集", false) && !EpisodeUi.NameMatches("", true);
+                bool procNorm = ForegroundApp.NormalizeProc("TVBox Desktop") == "tvboxdesktop"
+                    && ForegroundApp.NormalizeProc("MPC-HC64.exe") == "mpchc64"
+                    && VideoMode.SessionMatchesForeground("com.tvbox.desktop", "tvboxdesktop")
+                    && !VideoMode.SessionMatchesForeground("MSEdge", "tvboxdesktop");
+
+                var prevProc = VideoMode.ForegroundProcessResolver;
+                var prevTitle = VideoMode.ForegroundTitleResolver;
+                var details = new List<string>();
+                Action<string, string> rec = (id, det) => details.Add(id + "=" + det);
+                VideoMode.ActionExecuted += rec;
+                try
+                {
+                    VideoMode.ForegroundProcessResolver = () => "potplayermini64";
+                    VideoMode.ForegroundTitleResolver = () => "测试视频";
+                    bool detPot = VideoMode.DetectPlayer("auto") == VideoPlayerKind.PotPlayer;
+                    VideoMode.PrevEpisode("auto", true);
+                    VideoMode.NextEpisode("auto", true);
+
+                    VideoMode.ForegroundProcessResolver = () => "tvbox-desktop";
+                    bool detTv = VideoMode.DetectPlayer("auto") == VideoPlayerKind.TvBoxDesktop;
+                    VideoMode.ForegroundProcessResolver = () => "TVBox Desktop.exe";
+                    bool detTvFriendly = VideoMode.DetectPlayer("auto") == VideoPlayerKind.TvBoxDesktop;
+                    VideoMode.ForegroundProcessResolver = () => "tvbox-desktop";
+                    VideoMode.NextEpisode("auto", true);
+                    VideoMode.PrevEpisode("auto", true);
+
+                    VideoMode.ForegroundProcessResolver = () => "mpc-hc64";
+                    VideoMode.NextEpisode("auto", true);
+
+                    VideoMode.ForegroundProcessResolver = () => "kmplayer";
+                    VideoMode.NextEpisode("auto", true);
+
+                    VideoMode.ForegroundProcessResolver = () => "qqplayer";
+                    VideoMode.PrevEpisode("auto", true);
+
+                    VideoMode.ForegroundProcessResolver = () => "wmplayer";
+                    bool detWmp = VideoMode.DetectPlayer("auto") == VideoPlayerKind.SystemPlayer;
+                    VideoMode.PrevEpisode("auto", true);
+
+                    VideoMode.ForegroundProcessResolver = () => "msedge";
+                    VideoMode.ForegroundTitleResolver = () => "热播剧 - 爱奇艺 - Microsoft Edge";
+                    bool detIq = VideoMode.DetectWebSite(VideoPlayerKind.Browser) == VideoWebSite.iQiyi;
+                    VideoMode.NextEpisode("auto", true);
+
+                    VideoMode.ForegroundTitleResolver = () => "某剧 - 腾讯视频 - Microsoft Edge";
+                    VideoMode.NextEpisode("auto", true);
+
+                    return pot && potPrev && vlc && mpv && mpc && km && qq && storm && xmp && iqiyi
+                        && tvboxNoKey && tencentNoKey && uiNames && procNorm && detPot && detTv && detTvFriendly && detWmp && detIq
+                        && details.Contains("video.prev=PotPlayer:PgUp")
+                        && details.Contains("video.next=PotPlayer:PgDn")
+                        && details.Contains("video.next=TvBoxDesktop:UIA:下一集")
+                        && details.Contains("video.prev=TvBoxDesktop:UIA:上一集")
+                        && details.Contains("video.next=Mpc:PgDn")
+                        && details.Contains("video.next=KmPlayer:PgDn")
+                        && details.Contains("video.prev=QqPlayer:PgUp")
+                        && details.Contains("video.prev=Wmp:Ctrl+B")
+                        && details.Contains("video.next=iQiyi:Shift+N")
+                        && details.Contains("video.next=UI:下一集");
+                }
+                finally
+                {
+                    VideoMode.ActionExecuted -= rec;
+                    VideoMode.ForegroundProcessResolver = prevProc;
+                    VideoMode.ForegroundTitleResolver = prevTitle;
+                }
+            }, "播放器识别/切集键位/TVBox 无障碍策略或通用回退细节不正确");
 
             CheckBool(sb, "P1 回归：SoundFx 冷启唤醒底噪非全零，视频模式放行左上/右上自定义防误触与 SMTC 前台匹配", () =>
             {
@@ -3371,6 +3857,24 @@ namespace EdgePad
             public void MiddleMouseDown() { MiddleMouseDowns++; }
             public void MiddleMouseUp() { MiddleMouseUps++; }
 
+            public bool Maximized;
+            public int Restores, SetRects;
+            public bool IsMaximized(IntPtr hwnd) { return Maximized; }
+
+            public void Restore(IntPtr hwnd)
+            {
+                Restores++;
+                Maximized = false;
+                // 模拟最大化窗口还原后的“正常”矩形（与 1000×1000 假屏幕匹配）
+                WinX = 150; WinY = 120; WinW = 520; WinH = 360;
+            }
+
+            public void SetWindowRect(IntPtr hwnd, int x, int y, int width, int height)
+            {
+                SetRects++;
+                WinX = x; WinY = y; WinW = width; WinH = height;
+            }
+
             public SnapZone EvaluateSnap(IntPtr hwnd) { return PendingZone; }
 
             public void ApplySnap(IntPtr hwnd, SnapZone zone)
@@ -3519,6 +4023,7 @@ namespace EdgePad
         {
             var e = new Engine { S = Settings.CreateDefault(), DryRun = dry };
             e.S.FreezeCursor = false;
+            e.DragResizeKeyHeld = k => false;   // 自检不读真实键盘状态，避免受宿主机按住 Alt 等影响
             if (setup != null) setup(e.S);
             if (clock != null) e.Clock = clock;
             var fired = new List<string>();

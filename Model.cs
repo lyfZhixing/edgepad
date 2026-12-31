@@ -129,6 +129,8 @@ namespace EdgePad
             // 中键不单独设预设——沿用上游的 middleclick（圆盘编辑器也认它），避免下拉列表出现两条「中键」。
             new Preset { Id = "mouse.right",   Name = "鼠标右键",            Kind = "mouse", Value = "right" },
             new Preset { Id = "mouse.left",    Name = "鼠标左键单击",        Kind = "mouse", Value = "left" },
+            new Preset { Id = "mouse.leftdouble", Name = "鼠标左键双击",      Kind = "mouse", Value = "leftdouble" },
+            new Preset { Id = "mouse.lefthold", Name = "按住/松开鼠标左键（切换）", Kind = "mouse", Value = "lefthold" },
             new Preset { Id = "mouse.back",    Name = "鼠标后退键（侧键 1）", Kind = "mouse", Value = "back" },
             new Preset { Id = "mouse.forward", Name = "鼠标前进键（侧键 2）", Kind = "mouse", Value = "forward" },
             new Preset { Id = "wheel.left",    Name = "横向滚动 左",         Kind = "scroll", Value = "left" },
@@ -218,9 +220,15 @@ namespace EdgePad
         public bool VideoImmersive { get; set; }               // 视频模式二级开关：全板沉浸锁（屏蔽中央区单指光标）
         public bool VideoStatusBadge { get; set; } = true;     // 视频模式激活时在屏幕右上角显示低透明度状态角标
         public string VideoPlayerPreset { get; set; } = "auto"; // auto / browser / potplayer / vlc / mpv / generic
-        public bool VideoAutoEnable { get; set; }              // 全屏/最大化指定程序时自动进入视频模式
-        public string VideoAutoTrigger { get; set; } = SceneTriggerModes.Fullscreen; // fullscreen / maximized_or_fullscreen
-        public List<string> VideoAutoProcesses { get; set; } = new List<string>();   // 触发自动视频模式的进程列表（留空=任意全屏窗口）
+        public bool VideoAutoEnable { get; set; }              // 按程序规则自动进入视频模式
+        // 按程序自动开启规则：每条 = 进程名（留空 = 任意程序默认规则）+ 触发状态（仅全屏 / 最大化或全屏）
+        public List<VideoAutoRule> VideoAutoRules { get; set; } = new List<VideoAutoRule>
+        {
+            new VideoAutoRule { Process = "", Trigger = SceneTriggerModes.Fullscreen }
+        };
+        // 旧版（全局触发条件 + 进程列表）字段，仅用于加载时迁移到 VideoAutoRules，迁移后清空
+        public string VideoAutoTrigger { get; set; } = SceneTriggerModes.Fullscreen;
+        public List<string> VideoAutoProcesses { get; set; } = new List<string>();
         public double NumpadMargin { get; set; } = 0.09;       // 数字小键盘外圈防误触留白比例（默认 9%）
         public bool NumpadRightAlign { get; set; }             // 数字小键盘右利手模式（有效区靠右占 75% 宽度）
         public bool NumpadSound { get; set; } = true;          // 数字小键盘按键轻触微音效
@@ -246,6 +254,8 @@ namespace EdgePad
         public int BrightnessStep { get; set; } = 45;
         public int ScrollStep { get; set; } = 40;
         public double DragGain { get; set; } = 1.0;
+        public string WindowDragResizeKey { get; set; } = "Alt"; // 自定义按键/组合键（如 Alt、Ctrl+Alt、Ctrl+Shift+F6）；none=停用。按住它触发拖动窗口手势 = 调整窗口大小
+        public bool ThreeFingerLiftContinue { get; set; } = true; // 三指拖动触发后抬起一两根手指仍继续拖动（三指全部抬起才结束）
         public bool SnapEdges { get; set; } = true;
         public string LastTab { get; set; } = "edge";
         public bool PalmGuard { get; set; } = true;
@@ -468,6 +478,21 @@ namespace EdgePad
             return spec;
         }
 
+        /// <summary>
+        /// 把旧版「全局触发条件 VideoAutoTrigger + 进程列表 VideoAutoProcesses」迁移为按程序规则 VideoAutoRules，
+        /// 迁移后清空旧字段（新版本保存时不再写入旧值，因此重复加载是幂等的）。
+        /// </summary>
+        internal static void MigrateVideoAutoRules(Settings s)
+        {
+            if (s == null) return;
+            if (s.VideoAutoRules == null) s.VideoAutoRules = new List<VideoAutoRule>();
+            if (VideoAutoRule.IsLegacyCustom(s.VideoAutoTrigger, s.VideoAutoProcesses))
+                s.VideoAutoRules = VideoAutoRule.FromLegacy(s.VideoAutoTrigger, s.VideoAutoProcesses);
+            s.VideoAutoRules = VideoAutoRule.NormalizeList(s.VideoAutoRules);
+            s.VideoAutoTrigger = SceneTriggerModes.Fullscreen;
+            s.VideoAutoProcesses = new List<string>();
+        }
+
         /// <summary>读配置。path 只给自检用，正常走 %APPDATA%\EdgePad\settings.json。</summary>
         public static Settings Load(string path = null)
         {
@@ -493,21 +518,7 @@ namespace EdgePad
                 else s.SceneProfiles[i].Normalize();
             }
             if (string.IsNullOrWhiteSpace(s.ActiveSceneMode)) s.ActiveSceneMode = "auto";
-            s.VideoAutoTrigger = string.Equals(s.VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
-                ? SceneTriggerModes.MaximizedOrFullscreen
-                : SceneTriggerModes.Fullscreen;
-            if (s.VideoAutoProcesses == null) s.VideoAutoProcesses = new List<string>();
-            else
-            {
-                var dedup = new List<string>();
-                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < s.VideoAutoProcesses.Count; i++)
-                {
-                    string np = ForegroundApp.NormalizeProc(s.VideoAutoProcesses[i]);
-                    if (!string.IsNullOrEmpty(np) && seen.Add(np)) dedup.Add(np);
-                }
-                s.VideoAutoProcesses = dedup;
-            }
+            MigrateVideoAutoRules(s);
             if (s.ExtraPalmZones == null) s.ExtraPalmZones = new List<PalmZoneRect>();
             for (int i = s.ExtraPalmZones.Count - 1; i >= 0; i--)
             {
@@ -647,6 +658,7 @@ namespace EdgePad
 
             // 所有分步迁移跑完后统一升到当前版本号
             if (s.Schema < 9) s.Schema = 9;
+            s.WindowDragResizeKey = DragResizeModifier.Normalize(s.WindowDragResizeKey);
 
             if (s.ProfileSavedAt == default(DateTime))
             {

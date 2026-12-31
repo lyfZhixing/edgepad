@@ -24,9 +24,19 @@ namespace EdgePad
         /// <summary>value 的合法取值。</summary>
         public static readonly string[] Kinds =
         {
-            "left", "right", "middle", "back", "forward",
+            "left", "leftdouble", "lefthold", "right", "middle", "back", "forward",
             "wheelup", "wheeldown", "wheelleft", "wheelright"
         };
+
+        private static int _leftHeld;
+
+        /// <summary>左键是否正被“按住/松开”动作保持在按下状态。</summary>
+        public static bool LeftHeld { get { return System.Threading.Volatile.Read(ref _leftHeld) != 0; } }
+
+        public static bool IsHoldToggle(string value)
+        {
+            return string.Equals((value ?? "").Trim(), "lefthold", StringComparison.OrdinalIgnoreCase);
+        }
 
         public static bool IsValid(string value)
         {
@@ -40,6 +50,8 @@ namespace EdgePad
             switch ((value ?? "").ToLowerInvariant())
             {
                 case "left": return "鼠标左键";
+                case "leftdouble": return "鼠标左键双击";
+                case "lefthold": return "按住/松开鼠标左键";
                 case "right": return "鼠标右键";
                 case "middle": return "鼠标中键";
                 case "back": return "鼠标后退键";
@@ -55,10 +67,45 @@ namespace EdgePad
         /// <summary>按下 + 抬起，一次 SendInput 原子提交（不会出现「按下了但没抬起来」的中间态）。</summary>
         public static bool Click(string value)
         {
-            var batch = BuildClick(value);
+            string v = (value ?? "").Trim().ToLowerInvariant();
+            if (v == "leftdouble")
+            {
+                // 两次单击之间留 ~45ms（系统双击时间窗内）：同一注入线程顺序发送，
+                // 既保证被目标程序识别为双击，也不会打乱其它按键/鼠标事件的顺序。
+                Injector.Post(Pair(LEFT_DOWN, LEFT_UP, 0));
+                Injector.Post(Pair(LEFT_DOWN, LEFT_UP, 0), null, 45);
+                return true;
+            }
+            if (v == "lefthold") return ToggleLeftHold();
+            var batch = BuildClick(v);
             if (batch == null) return false;
             Injector.Post(batch);
             return true;
+        }
+
+        /// <summary>左键按住/松开切换：按下后一直保持，直到再次触发或程序退出。</summary>
+        public static bool ToggleLeftHold()
+        {
+            bool held = LeftHeld;
+            if (held)
+            {
+                Injector.Post(new[] { Button(LEFT_UP, 0) });
+                System.Threading.Volatile.Write(ref _leftHeld, 0);
+            }
+            else
+            {
+                Injector.Post(new[] { Button(LEFT_DOWN, 0) });
+                System.Threading.Volatile.Write(ref _leftHeld, 1);
+            }
+            return true;
+        }
+
+        /// <summary>释放可能残留的按住状态（关机/退出/关闭总开关时调用，避免系统里留着按下的左键）。</summary>
+        public static void ReleaseHeld()
+        {
+            if (!LeftHeld) return;
+            Injector.Post(new[] { Button(LEFT_UP, 0) });
+            System.Threading.Volatile.Write(ref _leftHeld, 0);
         }
 
         public static Native.INPUT[] BuildClick(string value)
@@ -67,6 +114,12 @@ namespace EdgePad
             switch (v)
             {
                 case "left": return Pair(LEFT_DOWN, LEFT_UP, 0);
+                case "leftdouble":
+                    return new[]
+                    {
+                        Button(LEFT_DOWN, 0), Button(LEFT_UP, 0),
+                        Button(LEFT_DOWN, 0), Button(LEFT_UP, 0)
+                    };
                 case "right": return Pair(RIGHT_DOWN, RIGHT_UP, 0);
                 case "middle": return Pair(MIDDLE_DOWN, MIDDLE_UP, 0);
                 case "back": return Pair(X_DOWN, X_UP, XBUTTON1);

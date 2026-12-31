@@ -16,6 +16,7 @@ namespace EdgePad
         {
             public Native.INPUT[] Batch;
             public Action Done;
+            public int DelayMs;
         }
 
         private static readonly object Gate = new object();
@@ -29,14 +30,14 @@ namespace EdgePad
 
         public static int Pending { get { lock (Gate) return Queue.Count; } }
 
-        public static void Post(Native.INPUT[] batch, Action done = null)
+        public static void Post(Native.INPUT[] batch, Action done = null, int delayMs = 0)
         {
             if (batch == null || batch.Length == 0) return;
             lock (Gate)
             {
                 EnsureWorker();
                 if (Queue.Count >= 128) { Dropped++; }
-                else Queue.Enqueue(new Item { Batch = batch, Done = done });
+                else Queue.Enqueue(new Item { Batch = batch, Done = done, DelayMs = delayMs });
                 Posted++;
                 Monitor.Pulse(Gate);
             }
@@ -72,6 +73,8 @@ namespace EdgePad
                 _inFlight = true;
                 try
                 {
+                    // 双击等需要间隔的序列：在注入线程上等待，不阻塞触控板/UI 线程，也保证批次顺序不乱
+                    if (item.DelayMs > 0) Thread.Sleep(item.DelayMs);
                     Native.SendInput((uint)item.Batch.Length, item.Batch,
                                      System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.INPUT)));
                 }

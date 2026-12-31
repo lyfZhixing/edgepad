@@ -49,8 +49,10 @@ namespace EdgePad
         public bool VideoStatusBadge { get; set; } = true;
         public string VideoPlayerPreset { get; set; } = "auto";
         public bool VideoAutoEnable { get; set; }
+        // 旧版字段仅用于兼容旧方案文件读取；新导入导出以 VideoAutoRules 为准
         public string VideoAutoTrigger { get; set; } = SceneTriggerModes.Fullscreen;
         public List<string> VideoAutoProcesses { get; set; } = new List<string>();
+        public List<VideoAutoRule> VideoAutoRules { get; set; } = new List<VideoAutoRule>();
         public double PalmX0 { get; set; } = 0.72;
         public double PalmY0 { get; set; } = 0.62;
         public bool PalmBlockPointer { get; set; } = true;
@@ -63,6 +65,8 @@ namespace EdgePad
         public int ScrollStep { get; set; } = 40;
         public int TypingQuietMs { get; set; } = 400;
         public double DragGain { get; set; } = 1.0;
+        public string WindowDragResizeKey { get; set; } = "Alt";
+        public bool ThreeFingerLiftContinue { get; set; } = true;
 
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
         {
@@ -101,8 +105,9 @@ namespace EdgePad
             p.VideoStatusBadge = s.VideoStatusBadge;
             p.VideoPlayerPreset = s.VideoPlayerPreset ?? "auto";
             p.VideoAutoEnable = s.VideoAutoEnable;
-            p.VideoAutoTrigger = string.IsNullOrWhiteSpace(s.VideoAutoTrigger) ? SceneTriggerModes.Fullscreen : s.VideoAutoTrigger;
-            p.VideoAutoProcesses = s.VideoAutoProcesses != null ? new List<string>(s.VideoAutoProcesses) : new List<string>();
+            p.VideoAutoTrigger = SceneTriggerModes.Fullscreen;
+            p.VideoAutoProcesses = new List<string>();
+            p.VideoAutoRules = VideoAutoRule.CopyList(s.VideoAutoRules);
             p.PalmX0 = s.PalmX0;
             p.PalmY0 = s.PalmY0;
             p.PalmBlockPointer = s.PalmBlockPointer;
@@ -115,6 +120,8 @@ namespace EdgePad
             p.ScrollStep = s.ScrollStep;
             p.TypingQuietMs = s.TypingQuietMs;
             p.DragGain = s.DragGain;
+            p.WindowDragResizeKey = DragResizeModifier.Normalize(s.WindowDragResizeKey);
+            p.ThreeFingerLiftContinue = s.ThreeFingerLiftContinue;
             p.Radial = s.Radial != null ? s.Radial.Clone() : RadialSettings.CreateDefault();
             p.SceneProfiles = CopySceneProfiles(s.SceneProfiles);
             p.ActiveSceneMode = string.IsNullOrWhiteSpace(s.ActiveSceneMode) ? "auto" : s.ActiveSceneMode;
@@ -230,10 +237,9 @@ namespace EdgePad
             s.VideoStatusBadge = VideoStatusBadge;
             s.VideoPlayerPreset = string.IsNullOrEmpty(VideoPlayerPreset) ? "auto" : VideoPlayerPreset;
             s.VideoAutoEnable = VideoAutoEnable;
-            s.VideoAutoTrigger = string.Equals(VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase)
-                ? SceneTriggerModes.MaximizedOrFullscreen
-                : SceneTriggerModes.Fullscreen;
-            s.VideoAutoProcesses = VideoAutoProcesses != null ? new List<string>(VideoAutoProcesses) : new List<string>();
+            s.VideoAutoRules = ResolveVideoAutoRules();
+            s.VideoAutoTrigger = SceneTriggerModes.Fullscreen;
+            s.VideoAutoProcesses = new List<string>();
             s.PalmX0 = Clamp(PalmX0, 0.2, 0.95);
             s.PalmY0 = Clamp(PalmY0, 0.2, 0.95);
             s.PalmBlockPointer = PalmBlockPointer;
@@ -260,6 +266,8 @@ namespace EdgePad
             s.ScrollStep = ClampInt(ScrollStep, 5, 300);
             s.TypingQuietMs = ClampInt(TypingQuietMs, 0, 5000);
             s.DragGain = Clamp(DragGain, 0.2, 3.0);
+            s.WindowDragResizeKey = DragResizeModifier.Normalize(WindowDragResizeKey);
+            s.ThreeFingerLiftContinue = ThreeFingerLiftContinue;
         }
 
         private static List<SceneProfile> SanitizeSceneProfiles(List<SceneProfile> src)
@@ -300,7 +308,21 @@ namespace EdgePad
             p.ExtraPalmZones = CopyPalmZones(ExtraPalmZones);
             p.SceneProfiles = CopySceneProfiles(SceneProfiles);
             p.VideoAutoProcesses = VideoAutoProcesses != null ? new List<string>(VideoAutoProcesses) : new List<string>();
+            p.VideoAutoRules = VideoAutoRule.CopyList(VideoAutoRules);
             return p;
+        }
+
+        /// <summary>
+        /// 读取本方案中的自动视频模式规则：优先新格式 VideoAutoRules；
+        /// 旧方案文件没有该字段时，把旧的「全局触发条件 + 进程列表」转换成按程序规则。
+        /// </summary>
+        private List<VideoAutoRule> ResolveVideoAutoRules()
+        {
+            var rules = VideoAutoRule.NormalizeList(VideoAutoRules);
+            if (rules.Count == 0
+                && (VideoAutoRule.IsLegacyCustom(VideoAutoTrigger, VideoAutoProcesses) || VideoAutoEnable))
+                rules = VideoAutoRule.FromLegacy(VideoAutoTrigger, VideoAutoProcesses);
+            return rules;
         }
 
         /// <summary>
@@ -388,6 +410,8 @@ namespace EdgePad
             merged.ScrollStep = Pick(local.ScrollStep, remote.ScrollStep, defaults.ScrollStep);
             merged.TypingQuietMs = Pick(local.TypingQuietMs, remote.TypingQuietMs, defaults.TypingQuietMs);
             merged.DragGain = Pick(local.DragGain, remote.DragGain, defaults.DragGain);
+            merged.WindowDragResizeKey = Pick(local.WindowDragResizeKey, remote.WindowDragResizeKey, defaults.WindowDragResizeKey);
+            merged.ThreeFingerLiftContinue = Pick(local.ThreeFingerLiftContinue, remote.ThreeFingerLiftContinue, defaults.ThreeFingerLiftContinue);
 
             merged.SavedAt = DateTime.UtcNow;
             return merged;
@@ -442,6 +466,7 @@ namespace EdgePad
             if (p.Version < 1 || p.Version > CurrentVersion)
                 throw new ProfileException("方案版本 " + p.Version + " 不受支持");
             if (p.Bindings == null) p.Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
+            p.VideoAutoRules = p.ResolveVideoAutoRules();
             if (p.SavedAt == default(DateTime)) p.SavedAt = DateTime.UtcNow;
             return p;
         }

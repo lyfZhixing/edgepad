@@ -72,6 +72,10 @@ namespace EdgePad
 
         private readonly Action<List<Contact>, int, int, int> _onTouchpadFrame;
         private bool _exiting;
+        private bool _adminBusy;      // 正在切换管理员模式（请求 UAC / 重启中），防止重复触发
+        private bool _adminUiSync;    // UpdateAdminUi 同步开关状态时抑制事件
+        private bool _resizeKeyRecording;   // 正在录制「窗口拖动调整键」（自定义按键/组合键）
+        private DispatcherTimer _resizeKeyTimer;
         private int _maxContacts, _maxContactCount, _mismatchLogged;
         private UpdateInfo _pendingUpdate;
         private bool _checkingUpdate;
@@ -254,6 +258,14 @@ namespace EdgePad
             ChkFreeze.Unchecked += OnFreezeChanged;
             ChkSnap.Checked += OnSnapChanged;
             ChkSnap.Unchecked += OnSnapChanged;
+            ChkThreeLift.Checked += OnThreeLiftChanged;
+            ChkThreeLift.Unchecked += OnThreeLiftChanged;
+            BtnDragResizeKey.Click += OnDragResizeKeyClick;
+            BtnDragResizeClear.Click += OnDragResizeKeyClear;
+            HotkeyCapture.Captured += OnResizeKeyCaptured;
+            HotkeyCapture.Cancelled += OnResizeKeyCancelled;
+            HotkeyCapture.Modifiers += OnResizeKeyModifiers;
+            Deactivated += (s, e) => { if (_resizeKeyRecording) CancelDragResizeKeyRecording(); };
             ChkPalm.Checked += OnPalmChanged;
             ChkPalm.Unchecked += OnPalmChanged;
             ChkNoClick.Checked += OnNoClickChanged;
@@ -287,7 +299,8 @@ namespace EdgePad
             BtnReset.Click += OnReset;
             BtnProfile.Click += (s, e) => OpenProfileDialog();
             BtnFloat.Click += (s, e) => ToggleMini();
-            BtnAdmin.Click += (s, e) => OnAdminButtonClick();
+            ChkAdmin.Checked += OnAdminToggleChanged;
+            ChkAdmin.Unchecked += OnAdminToggleChanged;
             UpdateAdminUi();
             ContentRendered += (s, e) =>
             {
@@ -1012,45 +1025,52 @@ namespace EdgePad
 
         private void UpdateAdminUi()
         {
-            if (BtnAdmin == null) return;
+            if (ChkAdmin == null) return;
             bool admin = Tray.IsAdministrator();
             bool pref = _engine != null && _engine.S != null && _engine.S.RunAsAdministrator;
-            if (DotAdmin != null)
-                DotAdmin.Fill = new SolidColorBrush(admin ? Color.FromRgb(0xF5, 0x9E, 0x0B) : Color.FromRgb(0x4B, 0x50, 0x68));
-            if (TxtAdmin != null) TxtAdmin.Text = admin ? "管理员" : "普通权限";
-            BtnAdmin.ToolTip = admin
-                ? (pref
-                    ? "管理员模式已开启：登录 Windows 后自动以管理员权限静默启动（无需 UAC）。点击关闭并重启为普通权限"
-                    : "当前已以管理员身份运行。点击开启管理员模式记忆，之后登录 Windows 自动以管理员启动")
-                : (pref
-                    ? "已记住管理员模式但当前为普通权限（可能取消了 UAC）。点击以管理员身份重启"
-                    : "管理员模式未开启：点击以管理员身份重启并记住该选择，重启电脑后仍自动以管理员启动");
+            _adminUiSync = true;
+            try { ChkAdmin.IsChecked = pref; }
+            finally { _adminUiSync = false; }
+            ChkAdmin.IsEnabled = !_adminBusy && !_exiting;
+            ChkAdmin.ToolTip = _adminBusy
+                ? "正在切换权限并重启 EdgePad…"
+                : admin
+                    ? (pref
+                        ? "管理员模式已开启：登录 Windows 后自动以管理员权限静默启动（无需 UAC）。关闭开关将重启为普通权限"
+                        : "当前以管理员身份运行（未记住）。打开开关后，以后登录 Windows 也会自动以管理员权限启动")
+                    : (pref
+                        ? "已记住管理员模式但当前是普通权限（可能取消了 UAC）。关闭开关可取消记忆"
+                        : "管理员模式未开启：打开开关会请求管理员权限并重启 EdgePad，之后登录 Windows 仍自动以管理员启动");
         }
 
-        private void OnAdminButtonClick()
+        private void OnAdminToggleChanged(object sender, RoutedEventArgs e)
         {
+            if (_applying || _adminUiSync || _adminBusy || _exiting) return;
+            bool want = ChkAdmin.IsChecked == true;
             bool admin = Tray.IsAdministrator();
+            if (want == _engine.S.RunAsAdministrator) return;
 
-            if (!admin)
+            _adminBusy = true;
+            UpdateAdminUi();
+
+            if (want)
             {
-                // 普通权限 → 开启管理员模式并立即以管理员身份重启
+                // 打开管理员开关：记住选择；当前不是管理员时隐藏旧窗口、请求 UAC 并立即退出旧进程
                 _engine.S.RunAsAdministrator = true;
                 _engine.S.Save();
-                UpdateAdminUi();
-                if (!LaunchElevatedRelaunch())
+                if (!admin)
                 {
-                    _engine.S.RunAsAdministrator = false;
-                    _engine.S.Save();
-                    UpdateAdminUi();
+                    if (!LaunchElevatedRelaunch())
+                    {
+                        _engine.S.RunAsAdministrator = false;
+                        _engine.S.Save();
+                        _adminBusy = false;
+                        UpdateAdminUi();
+                    }
+                    return;
                 }
-                return;
-            }
 
-            if (!_engine.S.RunAsAdministrator)
-            {
-                // 已是管理员（例如托盘里临时提权启动过）→ 点击只开启“记忆”，无需重启
-                _engine.S.RunAsAdministrator = true;
-                _engine.S.Save();
+                // 已经是管理员（例如托盘里临时提权启动）→ 只开启记忆，无需重启
                 if (_engine.S.StartWithWindows)
                 {
                     string err;
@@ -1065,23 +1085,53 @@ namespace EdgePad
                     AdminAutostart.Disable(out _);
                     OnNotify("管理员模式已开启（开机启动已关闭，手动启动时将请求管理员权限）");
                 }
+                _adminBusy = false;
                 UpdateAdminUi();
                 return;
             }
 
-            // 管理员 + 已记忆 → 关闭管理员模式：删除提权任务，恢复普通开机自启，重启为普通权限
+            // 关闭管理员开关：取消记忆，删除提权任务，恢复普通开机自启；管理员会话中则降权重启
             _engine.S.RunAsAdministrator = false;
             _engine.S.Save();
             string derr;
             bool removed = AdminAutostart.Disable(out derr);
             if (!removed) LogTrace("删除管理员登录自启任务失败：" + derr);
             if (_engine.S.StartWithWindows) Autostart.Set(true);
-            bool relaunched = LaunchAsNormalUserRelaunch();
-            OnNotify(relaunched ? "已关闭管理员模式，正在以普通权限重启…" : "已关闭管理员模式，下次启动生效");
+            if (admin)
+            {
+                if (!LaunchAsNormalUserRelaunch())
+                {
+                    _adminBusy = false;
+                    UpdateAdminUi();
+                    OnNotify("已关闭管理员模式，下次启动起以普通权限运行");
+                }
+                return;
+            }
+            _adminBusy = false;
+            UpdateAdminUi();
+            OnNotify("已关闭管理员模式");
+        }
+
+        private void RestoreAfterFailedAdminLaunch(bool wasVisible, WindowState prevState)
+        {
+            _adminBusy = false;
+            if (wasVisible)
+            {
+                try
+                {
+                    Show();
+                    WindowState = prevState;
+                    Activate();
+                }
+                catch { }
+            }
             UpdateAdminUi();
         }
 
-        /// <summary>以管理员身份重启当前程序（UAC 提权）。返回 false 表示用户取消或启动失败。</summary>
+        /// <summary>
+        /// 以管理员身份重启当前程序（UAC 提权）。返回 false 表示用户取消或启动失败。
+        /// 请求 UAC 前立即隐藏并锁住旧窗口：旧进程退出前无法再次点击，避免拉起多个提权实例。
+        /// </summary>
         private bool LaunchElevatedRelaunch()
         {
             if (Tray.IsAdministrator()) return false;
@@ -1094,12 +1144,18 @@ namespace EdgePad
             }
             if (string.IsNullOrEmpty(exe)) return false;
 
+            bool wasVisible = IsVisible;
+            WindowState prevState = WindowState;
+            _adminBusy = true;
+            UpdateAdminUi();
+            try { Hide(); } catch { }
+
             try
             {
                 var psi = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = IsVisible ? "--relaunch --admin-attempt" : "--relaunch --admin-attempt --tray",
+                    Arguments = wasVisible ? "--relaunch --admin-attempt" : "--relaunch --admin-attempt --tray",
                     UseShellExecute = true,
                     Verb = "runas"
                 };
@@ -1111,13 +1167,15 @@ namespace EdgePad
             }
             catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
-                // 用户在 UAC 弹窗点击了「否」，保持当前普通进程继续运行
+                // 用户在 UAC 弹窗点击了「否」，恢复当前普通进程窗口
                 LogTrace("已取消以管理员身份重启");
+                RestoreAfterFailedAdminLaunch(wasVisible, prevState);
                 return false;
             }
             catch (Exception ex)
             {
                 LogTrace("以管理员身份重启失败：" + ex.Message);
+                RestoreAfterFailedAdminLaunch(wasVisible, prevState);
                 return false;
             }
         }
@@ -1128,9 +1186,14 @@ namespace EdgePad
             try { _engine.S.Save(); } catch { }
             string exe = Autostart.ExePath;
             if (string.IsNullOrEmpty(exe)) return false;
+            bool wasVisible = IsVisible;
+            WindowState prevState = WindowState;
+            _adminBusy = true;
+            UpdateAdminUi();
+            try { Hide(); } catch { }
             try
             {
-                string args = "\"" + exe + "\" " + (IsVisible ? "--relaunch" : "--relaunch --tray");
+                string args = "\"" + exe + "\" " + (wasVisible ? "--relaunch" : "--relaunch --tray");
                 Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = true });
                 LogTrace("正在以普通权限重启 EdgePad…");
                 _reallyExit = true;
@@ -1140,12 +1203,14 @@ namespace EdgePad
             catch (Exception ex)
             {
                 LogTrace("以普通权限重启失败：" + ex.Message);
+                RestoreAfterFailedAdminLaunch(wasVisible, prevState);
                 return false;
             }
         }
 
         private void RestartAsAdministrator()
         {
+            if (_adminBusy) return;
             LaunchElevatedRelaunch();
         }
 
@@ -1196,7 +1261,9 @@ namespace EdgePad
         /// <summary>第二次双击 exe 时，已有实例（可能是托盘里的）把主界面亮到前台。</summary>
         internal void ShowFromSecondInstance()
         {
-            if (_exiting) return;
+            // 正在切换管理员模式/退出中（窗口已隐藏并即将重启）：忽略再次启动的唤出请求，
+            // 避免旧窗口重新冒出来或弹出多个窗口
+            if (_exiting || _adminBusy) return;
             ShowMain();
             try { Topmost = true; Topmost = false; } catch { }
             Activate();
@@ -1206,6 +1273,7 @@ namespace EdgePad
         /// <summary>隐藏到托盘（不退出）。tip=false 时不弹气泡，用于静默启动。</summary>
         private void HideToTray(bool showTip)
         {
+            if (_resizeKeyRecording) CancelDragResizeKeyRecording();   // 防止钩子留在后台吞键
             Hide();
             if (showTip && _tray != null && !_trayTipShown)
             {
@@ -1238,6 +1306,8 @@ namespace EdgePad
             if (_exiting) return;
             _exiting = true;
             _reallyExit = true;
+            if (_resizeKeyRecording) { try { StopDragResizeKeyRecording(); } catch { } }
+            try { Hide(); } catch { }   // 立即从屏幕/任务栏消失，清理与退出期间用户无法再点到窗口
 
             try { if (_updateCts != null) _updateCts.Cancel(); } catch { }
             try { _engine.Shutdown(); } catch { }
@@ -1285,6 +1355,7 @@ namespace EdgePad
             catch { }
             try { if (_magnifier != null) { _magnifier.Dispose(); _magnifier = null; } } catch { }
             try { ClickSuppressor.Uninstall(); } catch { }
+            try { MouseAction.ReleaseHeld(); } catch { }
 
             var mini = _mini;
             _mini = null;
@@ -1747,6 +1818,8 @@ namespace EdgePad
             ChkEnabled.IsChecked = _engine.S.Enabled;
             ChkFreeze.IsChecked = _engine.S.FreezeCursor;
             ChkSnap.IsChecked = _engine.S.SnapEdges;
+            ChkThreeLift.IsChecked = _engine.S.ThreeFingerLiftContinue;
+            UpdateDragResizeKeyUi();
             ChkNoClick.IsChecked = _engine.S.SuppressEdgeTapClick;
             ChkShakeCursor.IsChecked = _engine.S.ShakeCursor;
             if (_magnifier != null) _magnifier.Enabled = _engine.S.ShakeCursor;
@@ -1903,6 +1976,133 @@ namespace EdgePad
         {
             if (_applying) return;
             _engine.S.SnapEdges = ChkSnap.IsChecked == true;
+        }
+
+        private void OnThreeLiftChanged(object sender, RoutedEventArgs e)
+        {
+            if (_applying) return;
+            _engine.S.ThreeFingerLiftContinue = ChkThreeLift.IsChecked == true;
+            _engine.S.Save();
+        }
+
+        // ===== 窗口拖动调整键：自定义按键/组合键（用系统低级键盘钩子录制，支持纯修饰键组合） =====
+
+        private void UpdateDragResizeKeyUi()
+        {
+            string key = DragResizeModifier.Normalize(_engine.S.WindowDragResizeKey);
+            bool enabled = key != DragResizeModifier.None;
+            if (!_resizeKeyRecording)
+            {
+                BtnDragResizeKey.Content = enabled
+                    ? (DragResizeModifier.DisplayName(key) + " · 点击重新录制")
+                    : "未启用 · 点击录制按键";
+                BtnDragResizeKey.Foreground = enabled
+                    ? (Brush)FindResource("AccentLight")
+                    : (Brush)FindResource("SubText");
+            }
+            BtnDragResizeClear.IsEnabled = enabled && !_resizeKeyRecording;
+        }
+
+        private void OnDragResizeKeyClick(object sender, RoutedEventArgs e)
+        {
+            if (_resizeKeyRecording) { CancelDragResizeKeyRecording(); return; }
+            StartDragResizeKeyRecording();
+        }
+
+        private void StartDragResizeKeyRecording()
+        {
+            _resizeKeyRecording = true;
+            BtnDragResizeKey.Content = "请按下按键或组合键…（Esc 取消）";
+            BtnDragResizeKey.Foreground = (Brush)FindResource("AccentLight");
+            BtnDragResizeClear.IsEnabled = false;
+            if (_resizeKeyTimer == null)
+            {
+                _resizeKeyTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+                _resizeKeyTimer.Tick += (s, e) => { if (_resizeKeyRecording) CancelDragResizeKeyRecording(); };
+            }
+            _resizeKeyTimer.Stop();
+            // allowModifierOnly=true：只按修饰键（如 Alt、Ctrl+Alt）松开即可完成录制
+            if (!HotkeyCapture.Start(true))
+            {
+                _resizeKeyRecording = false;
+                UpdateDragResizeKeyUi();
+                OnNotify("键盘录制钩子不可用，无法录制按键");
+                return;
+            }
+            _resizeKeyTimer.Start();
+            LogTrace("开始录制窗口拖动调整键");
+        }
+
+        private void StopDragResizeKeyRecording()
+        {
+            _resizeKeyRecording = false;
+            if (_resizeKeyTimer != null) _resizeKeyTimer.Stop();
+            try { HotkeyCapture.Stop(); } catch { }
+        }
+
+        private void CancelDragResizeKeyRecording()
+        {
+            if (!_resizeKeyRecording) return;
+            StopDragResizeKeyRecording();
+            UpdateDragResizeKeyUi();
+        }
+
+        // HotkeyCapture 的事件都在钩子线程触发，这里切回界面线程更新
+        private void OnResizeKeyModifiers(string text)
+        {
+            if (!_resizeKeyRecording) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_resizeKeyRecording) return;
+                string t = string.IsNullOrWhiteSpace(text) ? "" : text.Trim().Replace(" ", "+");
+                BtnDragResizeKey.Content = t.Length > 0
+                    ? ("已按 " + t + "…松开完成（Esc 取消）")
+                    : "请按下按键或组合键…（Esc 取消）";
+            }));
+        }
+
+        private void OnResizeKeyCaptured(string chord)
+        {
+            if (!_resizeKeyRecording) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_resizeKeyRecording) return;
+                StopDragResizeKeyRecording();
+                string norm = DragResizeModifier.Normalize(chord);
+                if (norm == DragResizeModifier.None)
+                {
+                    UpdateDragResizeKeyUi();
+                    OnNotify("无法识别的按键组合，未修改");
+                    return;
+                }
+                _engine.S.WindowDragResizeKey = norm;
+                _engine.S.Save();
+                UpdateDragResizeKeyUi();
+                LogTrace("窗口拖动调整键 = " + norm);
+                OnNotify("窗口拖动调整键已设为「" + DragResizeModifier.DisplayName(norm) + "」");
+            }));
+        }
+
+        private void OnResizeKeyCancelled()
+        {
+            if (!_resizeKeyRecording) return;
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (!_resizeKeyRecording) return;
+                StopDragResizeKeyRecording();
+                UpdateDragResizeKeyUi();
+                OnNotify("已取消录制窗口拖动调整键");
+            }));
+        }
+
+        private void OnDragResizeKeyClear(object sender, RoutedEventArgs e)
+        {
+            if (_resizeKeyRecording) return;
+            _engine.S.WindowDragResizeKey = DragResizeModifier.None;
+            _engine.S.Save();
+            UpdateDragResizeKeyUi();
+            LogTrace("窗口拖动调整键已停用");
+            OnNotify("已停用窗口拖动调整键");
         }
 
         private void OnNoClickChanged(object sender, RoutedEventArgs e)
@@ -2176,6 +2376,7 @@ namespace EdgePad
 
         private void SetTab(string tab)
         {
+            if (_resizeKeyRecording && tab != "prefs") CancelDragResizeKeyRecording();
             _tab = tab == "radial" ? "radial"
                  : tab == "numpad" ? "numpad"
                  : tab == "abstouch" ? "abstouch"
@@ -3536,14 +3737,14 @@ namespace EdgePad
             var avTitle = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
             avTitle.Children.Add(new TextBlock
             {
-                Text = "全屏 / 最大化自动开启视频模式",
+                Text = "按程序自动开启视频模式（全屏 / 最大化分开设置）",
                 Foreground = textBrush,
                 FontSize = 12.2,
                 FontWeight = FontWeights.SemiBold
             });
             avTitle.Children.Add(new TextBlock
             {
-                Text = "命中指定程序全屏或最大化时自动进入，退出全屏或切走窗口自动恢复",
+                Text = "每个程序可单独选择「仅窗口全屏时」或「窗口最大化（或全屏）时」触发，退出状态或切走自动恢复",
                 Foreground = dimBrush,
                 FontSize = 10.8,
                 TextWrapping = TextWrapping.Wrap,
@@ -3554,39 +3755,129 @@ namespace EdgePad
 
             if (_engine.S.VideoAutoEnable)
             {
-                var trigRow = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
-                var lblAvTrig = new TextBlock
-                {
-                    Text = "触发条件",
-                    Foreground = subBrush,
-                    FontSize = 11.5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 8, 0)
-                };
-                DockPanel.SetDock(lblAvTrig, Dock.Left);
-                trigRow.Children.Add(lblAvTrig);
+                if (_engine.S.VideoAutoRules == null) _engine.S.VideoAutoRules = new List<VideoAutoRule>();
+                var rules = _engine.S.VideoAutoRules;
 
-                var cmbAvTrig = new ComboBox
+                autoVidStack.Children.Add(new TextBlock
                 {
-                    Height = 28,
-                    FontSize = 11.5,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    VerticalContentAlignment = VerticalAlignment.Center
-                };
-                cmbAvTrig.Items.Add("仅窗口全屏时（推荐）");
-                cmbAvTrig.Items.Add("最大化或全屏时");
-                cmbAvTrig.SelectedIndex = string.Equals(_engine.S.VideoAutoTrigger, SceneTriggerModes.MaximizedOrFullscreen, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
-                cmbAvTrig.SelectionChanged += (s, e) =>
-                {
-                    _engine.S.VideoAutoTrigger = cmbAvTrig.SelectedIndex == 1
-                        ? SceneTriggerModes.MaximizedOrFullscreen
-                        : SceneTriggerModes.Fullscreen;
-                    _engine.S.Save();
-                };
-                trigRow.Children.Add(cmbAvTrig);
-                autoVidStack.Children.Add(trigRow);
+                    Text = "每个程序可单独选择触发条件；进程名留空 = 任意程序默认规则（未单独列出的程序按它判断）",
+                    Foreground = dimBrush,
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 6)
+                });
 
-                var avProcRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
+                if (rules.Count == 0)
+                {
+                    autoVidStack.Children.Add(new TextBlock
+                    {
+                        Text = "暂无规则：不会自动开启视频模式。点击下方「+ 拾取程序」可添加。",
+                        Foreground = dimBrush,
+                        FontSize = 10.8,
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(0, 0, 0, 6)
+                    });
+                }
+
+                for (int ri = 0; ri < rules.Count; ri++)
+                {
+                    var rule = rules[ri];
+                    if (rule == null) continue;
+
+                    var ruleRow = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+                    var ruleTop = new DockPanel();
+
+                    var btnDel = new Button
+                    {
+                        Content = "×",
+                        Style = (Style)FindResource("GhostButton"),
+                        Width = 30,
+                        Height = 28,
+                        Padding = new Thickness(0),
+                        FontSize = 13,
+                        Margin = new Thickness(6, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        ToolTip = "移除这条规则"
+                    };
+                    DockPanel.SetDock(btnDel, Dock.Right);
+                    ruleTop.Children.Add(btnDel);
+
+                    var tbProc = new TextBox
+                    {
+                        Text = rule.Process ?? "",
+                        Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
+                        Foreground = textBrush,
+                        BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
+                        BorderThickness = new Thickness(1),
+                        Height = 28,
+                        Padding = new Thickness(8, 0, 8, 0),
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        FontSize = 11.5,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        ToolTip = "进程名（如 msedge、potplayermini64、tvbox-desktop），留空 = 任意程序"
+                    };
+                    ruleTop.Children.Add(tbProc);
+                    ruleRow.Children.Add(ruleTop);
+
+                    var ruleTrigRow = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
+                    var lblTrig = new TextBlock
+                    {
+                        Text = "触发条件",
+                        Foreground = dimBrush,
+                        FontSize = 11,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(2, 0, 8, 0)
+                    };
+                    DockPanel.SetDock(lblTrig, Dock.Left);
+                    ruleTrigRow.Children.Add(lblTrig);
+
+                    var cmbTrig = new ComboBox
+                    {
+                        Height = 28,
+                        FontSize = 11,
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        ToolTip = "「仅窗口全屏时」适合浏览器等平时就会最大化的程序；「窗口最大化（或全屏）时」适合 PotPlayer / TVBox 等常以最大化窗口播放的程序"
+                    };
+                    cmbTrig.Items.Add(VideoAutoRule.TriggerDisplayName(SceneTriggerModes.Fullscreen));
+                    cmbTrig.Items.Add(VideoAutoRule.TriggerDisplayName(SceneTriggerModes.MaximizedOrFullscreen));
+                    cmbTrig.SelectedIndex = VideoAutoRule.NormalizeTrigger(rule.Trigger) == SceneTriggerModes.MaximizedOrFullscreen ? 1 : 0;
+                    ruleTrigRow.Children.Add(cmbTrig);
+                    ruleRow.Children.Add(ruleTrigRow);
+
+                    cmbTrig.SelectionChanged += (s, e) =>
+                    {
+                        if (!rules.Contains(rule)) return;
+                        rule.Trigger = cmbTrig.SelectedIndex == 1 ? SceneTriggerModes.MaximizedOrFullscreen : SceneTriggerModes.Fullscreen;
+                        _engine.S.Save();
+                        SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
+                        LogTrace("视频模式自动规则 " + (string.IsNullOrEmpty(rule.Process) ? "任意程序" : rule.Process) + " → " + VideoAutoRule.TriggerDisplayName(rule.Trigger));
+                    };
+                    tbProc.LostFocus += (s, e) =>
+                    {
+                        if (!rules.Contains(rule)) return;
+                        string np = ForegroundApp.NormalizeProc(tbProc.Text);
+                        if (!string.Equals(np, rule.Process, StringComparison.Ordinal))
+                        {
+                            rule.Process = np;
+                            if (tbProc.Text != np) tbProc.Text = np;
+                            _engine.S.Save();
+                            SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
+                        }
+                    };
+                    btnDel.Click += (s, e) =>
+                    {
+                        rules.Remove(rule);
+                        _engine.S.Save();
+                        SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
+                        BuildBindings();
+                    };
+
+                    autoVidStack.Children.Add(ruleRow);
+                }
+
+                var avBtnRow = new DockPanel { Margin = new Thickness(0, 2, 0, 6) };
                 var btnAvPick = new Button
                 {
                     Content = "+ 拾取程序",
@@ -3594,80 +3885,52 @@ namespace EdgePad
                     Height = 28,
                     Padding = new Thickness(9, 0, 9, 0),
                     FontSize = 11,
-                    Margin = new Thickness(6, 0, 0, 0),
-                    VerticalAlignment = VerticalAlignment.Center
+                    VerticalAlignment = VerticalAlignment.Center,
+                    ToolTip = "点击后鼠标变为十字准星，单击目标窗口即可添加该程序"
                 };
                 DockPanel.SetDock(btnAvPick, Dock.Right);
-                avProcRow.Children.Add(btnAvPick);
+                avBtnRow.Children.Add(btnAvPick);
 
-                if (_engine.S.VideoAutoProcesses == null) _engine.S.VideoAutoProcesses = new List<string>();
-                var tbAvProc = new TextBox
+                var btnAvAny = new Button
                 {
-                    Text = _engine.S.VideoAutoProcesses.Count > 0 ? string.Join(", ", _engine.S.VideoAutoProcesses) : "",
-                    Background = new SolidColorBrush(Color.FromRgb(0x10, 0x12, 0x1C)),
-                    Foreground = textBrush,
-                    BorderBrush = new SolidColorBrush(Color.FromRgb(0x2B, 0x30, 0x48)),
-                    BorderThickness = new Thickness(1),
+                    Content = "+ 添加任意程序规则",
+                    Style = (Style)FindResource("GhostButton"),
                     Height = 28,
-                    Padding = new Thickness(8, 0, 8, 0),
-                    VerticalContentAlignment = VerticalAlignment.Center,
-                    FontSize = 11.5,
+                    Padding = new Thickness(9, 0, 9, 0),
+                    FontSize = 11,
                     VerticalAlignment = VerticalAlignment.Center,
-                    ToolTip = "填进程名（如 potplayermini64, chrome, msedge, vlc），逗号分隔；留空表示任意全屏窗口"
+                    ToolTip = "添加一条进程名留空的默认规则：未单独列出的程序按它判断"
                 };
-                var tbAvProcHint = new TextBlock
-                {
-                    Foreground = dimBrush,
-                    FontSize = 10.5,
-                    TextWrapping = TextWrapping.Wrap,
-                    Margin = new Thickness(0, 0, 0, 5)
-                };
-                Action refreshAvHint = () =>
-                {
-                    var procs = _engine.S.VideoAutoProcesses;
-                    tbAvProcHint.Text = (procs == null || procs.Count == 0)
-                        ? "未指定程序（任意全屏窗口生效）；点击「+ 拾取程序」后鼠标变为十字准星，单击目标窗口即可"
-                        : "已选：" + string.Join("、", procs.ConvertAll(x => ForegroundApp.GetAppDisplayLabel(x)));
-                };
-                Action saveAvProcs = () =>
-                {
-                    var list = new List<string>();
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    foreach (var part in (tbAvProc.Text ?? "").Split(new[] { ',', '，', ';', '；', ' ' }, StringSplitOptions.RemoveEmptyEntries))
-                    {
-                        string np = ForegroundApp.NormalizeProc(part);
-                        if (!string.IsNullOrEmpty(np) && seen.Add(np)) list.Add(np);
-                    }
-                    _engine.S.VideoAutoProcesses = list;
-                    tbAvProc.Text = list.Count > 0 ? string.Join(", ", list) : "";
-                    _engine.S.Save();
-                    refreshAvHint();
-                };
-                tbAvProc.LostFocus += (s, e) => saveAvProcs();
-                avProcRow.Children.Add(tbAvProc);
+                DockPanel.SetDock(btnAvAny, Dock.Right);
+                avBtnRow.Children.Add(btnAvAny);
+                autoVidStack.Children.Add(avBtnRow);
 
+                btnAvAny.Click += (s, e) =>
+                {
+                    rules.Add(new VideoAutoRule { Process = "", Trigger = SceneTriggerModes.Fullscreen });
+                    _engine.S.Save();
+                    SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
+                    BuildBindings();
+                };
                 btnAvPick.Click += (s, e) =>
                 {
-                    saveAvProcs();
                     string pickedProc, pickedFriendly;
                     if (!TryPickApplication(out pickedProc, out pickedFriendly)) return;
-                    if (_engine.S.VideoAutoProcesses == null) _engine.S.VideoAutoProcesses = new List<string>();
-                    if (!_engine.S.VideoAutoProcesses.Exists(x => string.Equals(x, pickedProc, StringComparison.OrdinalIgnoreCase)))
+                    string np = ForegroundApp.NormalizeProc(pickedProc);
+                    if (string.IsNullOrEmpty(np)) return;
+                    if (!rules.Exists(x => x != null && string.Equals(ForegroundApp.NormalizeProc(x.Process), np, StringComparison.OrdinalIgnoreCase)))
                     {
-                        _engine.S.VideoAutoProcesses.Add(pickedProc);
-                        tbAvProc.Text = string.Join(", ", _engine.S.VideoAutoProcesses);
+                        rules.Add(new VideoAutoRule { Process = np, Trigger = SceneTriggerModes.Fullscreen });
                         _engine.S.Save();
+                        SceneManager.Evaluate(_engine.S, _lastFgState, force: true);
+                        BuildBindings();
                     }
-                    refreshAvHint();
                     OnNotify("已拾取程序：" + (string.IsNullOrEmpty(pickedFriendly) ? pickedProc : pickedFriendly + "（" + pickedProc + "）"));
                 };
-                autoVidStack.Children.Add(avProcRow);
-                refreshAvHint();
-                autoVidStack.Children.Add(tbAvProcHint);
 
                 autoVidStack.Children.Add(new TextBlock
                 {
-                    Text = "留空 = 任意程序全屏生效；推荐填浏览器或播放器进程（如 msedge, chrome, potplayermini64）",
+                    Text = "指定了程序的规则优先：某程序有专属规则后不再套用任意程序规则；例如浏览器选「仅窗口全屏时」，PotPlayer / TVBox 选「窗口最大化（或全屏）时」",
                     Foreground = dimBrush,
                     FontSize = 10.5,
                     TextWrapping = TextWrapping.Wrap
@@ -3697,9 +3960,10 @@ namespace EdgePad
             });
             compatStack.Children.Add(new TextBlock
             {
-                Text = "• 桌面播放器：PotPlayer（Space/←→/C·X·Z/Enter/PgUp·PgDn）、VLC、mpv、Windows 媒体播放器\n"
-                     + "• 浏览器（Edge / Chrome / Firefox 等）：B站（Space/←→/F/[·]，双指长按临时 2×）、YouTube（全套支持）、腾讯视频（倍速建议装 Global Speed 插件）\n"
-                     + "• 四角均为「双击」触发：左上全屏 · 右上退出视频模式 · 左下上一集 · 右下下一集（视频模式下自动放行四边与四角防误触区；若播放器以管理员运行，请托盘右键以管理员重启 EdgePad）",
+                Text = "• 本地播放器：PotPlayer（PgUp/PgDn 切集）、VLC（P/N）、mpv（Shift+, / Shift+.）、MPC-HC/BE / KMPlayer / QQ影音 / 暴风影音 / 迅雷影音（PgUp/PgDn）、Windows Media Player（Ctrl+B / Ctrl+F）\n"
+                     + "• TVBox Desktop：直接调用播放器「上一集 / 下一集」按钮（无需快捷键，也兼容 N/P 键版本）\n"
+                     + "• 浏览器：B站（[ / ]）、YouTube（Shift+P/N）、爱奇艺（Shift+P/N）；腾讯视频等其他站点自动查找页面「上一集/下一集」按钮 → 媒体会话 → 媒体键兜底\n"
+                     + "• 四角均为「双击」触发：左上全屏 · 右上退出视频模式 · 左下上一集 · 右下下一集（三指左右滑也可切集；若播放器以管理员运行，请托盘右键以管理员重启 EdgePad）",
                 Foreground = dimBrush,
                 FontSize = 10.6,
                 LineHeight = 16,

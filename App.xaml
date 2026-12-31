@@ -417,6 +417,9 @@
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="FontSize" Value="12.5"/>
       <Setter Property="Padding" Value="10,0"/>
+      <!-- 统一所有下拉选择框的高度（与 28px 的按钮/选择器行对齐），避免默认模板按文字高度撑出参差不齐的扁框 -->
+      <Setter Property="MinHeight" Value="28"/>
+      <Setter Property="VerticalContentAlignment" Value="Center"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="SnapsToDevicePixels" Value="True"/>
       <Setter Property="Template">

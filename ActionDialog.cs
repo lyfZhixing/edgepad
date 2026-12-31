@@ -36,6 +36,7 @@ namespace EdgePad
             { "tab.prev", "sygqbq" }, { "tab.next", "xygqbq" },
             { "nav.back", "ht" }, { "nav.fwd", "qj" },
             { "windowdrag", "tdck" }, { "mousedrag", "mnzjtz zjca sbzj" },
+            { "mouse.leftdouble", "sbzjsbjdj" }, { "mouse.lefthold", "anzhusb" },
             { "middledrag", "mnzjtz sbzj" }, { "middleclick", "mnsbzjdj sbzj" },
             { "wincycle", "zdhzh" }, { "winmaxwin", "zdh" },
             { "scroll.up", "xsgd" }, { "scroll.down", "xsgd" },

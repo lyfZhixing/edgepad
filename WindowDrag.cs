@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -28,6 +29,169 @@ namespace EdgePad
         void MouseUp();
         void MiddleMouseDown();
         void MiddleMouseUp();
+        bool IsMaximized(IntPtr hwnd);
+        void Restore(IntPtr hwnd);
+        void SetWindowRect(IntPtr hwnd, int x, int y, int width, int height);
+    }
+
+    /// <summary>
+    /// “按住自定义按键/组合键 + 拖动窗口手势 = 调整窗口大小”的按键配置与检测。
+    /// 配置为规范化组合键字符串（如 Alt、Ctrl+Alt、Ctrl+Shift+F6）或 none（停用），由用户录制，不写死候选。
+    /// 只用 GetAsyncKeyState 读取物理按键状态，不注入任何键盘事件，也不拦截按键，
+    /// 因此不会影响游戏/输入法/Office/浏览器等其它软件的原生按键与组合键。
+    /// </summary>
+    public static class DragResizeModifier
+    {
+        public const string None = "none";
+        public const string Default = "Alt";
+
+        /// <summary>规范化为“修饰键在前（Ctrl→Shift→Alt→Win）+ 其余按键按输入顺序”的组合键；无法识别时返回 none。</summary>
+        public static string Normalize(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return Default;
+            string raw = key.Trim();
+            if (string.Equals(raw, None, StringComparison.OrdinalIgnoreCase)
+                || raw == "不启用" || raw == "未启用" || raw == "停用")
+                return None;
+
+            bool ctrl = false, shift = false, alt = false, win = false;
+            var others = new List<string>();
+            foreach (string part in raw.Split('+'))
+            {
+                string t = part.Trim();
+                if (t.Length == 0) return None;
+                ushort vk = KeyNames.Vk(t);
+                if (vk == 0) return None;
+                switch (vk)
+                {
+                    case 0x11: ctrl = true; break;
+                    case 0x10: shift = true; break;
+                    case 0x12: alt = true; break;
+                    case 0x5B: case 0x5C: win = true; break;
+                    default:
+                        string name = KeyNames.Of(vk);
+                        if (name == null) return None;
+                        if (!others.Contains(name)) others.Add(name);
+                        break;
+                }
+            }
+            var sb = new StringBuilder();
+            if (ctrl) sb.Append("Ctrl+");
+            if (shift) sb.Append("Shift+");
+            if (alt) sb.Append("Alt+");
+            if (win) sb.Append("Win+");
+            foreach (string o in others) sb.Append(o).Append('+');
+            if (sb.Length == 0) return None;
+            return sb.ToString(0, sb.Length - 1);
+        }
+
+        public static string DisplayName(string key)
+        {
+            string norm = Normalize(key);
+            return norm == None ? "不启用" : norm;
+        }
+
+        /// <summary>组合键里的每个按键都处于按下状态才算命中（Ctrl/Shift/Alt/Win 左右任一侧按下均可）。</summary>
+        public static bool IsHeld(string key, Func<int, bool> isDown)
+        {
+            if (isDown == null) return false;
+            string norm = Normalize(key);
+            if (norm == None) return false;
+            foreach (string token in norm.Split('+'))
+            {
+                ushort vk = KeyNames.Vk(token);
+                if (vk == 0 || !IsTokenDown(vk, isDown)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsTokenDown(ushort vk, Func<int, bool> isDown)
+        {
+            switch (vk)
+            {
+                case 0x11: return isDown(0xA2) || isDown(0xA3) || isDown(0x11);   // VK_LCONTROL / VK_RCONTROL
+                case 0x10: return isDown(0xA0) || isDown(0xA1) || isDown(0x10);   // VK_LSHIFT / VK_RSHIFT
+                case 0x12: return isDown(0xA4) || isDown(0xA5) || isDown(0x12);   // VK_LMENU / VK_RMENU
+                case 0x5B: case 0x5C: return isDown(0x5B) || isDown(0x5C);        // VK_LWIN / VK_RWIN
+                default: return isDown(vk);
+            }
+        }
+
+        public static bool IsHeld(string key)
+        {
+            return IsHeld(key, vk => (Native.GetAsyncKeyState(vk) & 0x8000) != 0);
+        }
+    }
+
+    /// <summary>窗口缩放几何计算（纯函数，便于自检覆盖）。</summary>
+    public static class WindowResizeMath
+    {
+        public const int EdgeLeft = 1, EdgeTop = 2, EdgeRight = 4, EdgeBottom = 8;
+        public const int DefaultGrip = 24;
+        public const int MinWidth = 160, MinHeight = 110;
+
+        /// <summary>靠近哪条/哪几条边：角落返回两条边，中心返回 0（由拖动方向决定）。</summary>
+        public static int ClassifyEdges(int cursorX, int cursorY, int wx, int wy, int ww, int wh, int grip = DefaultGrip)
+        {
+            if (grip < 4) grip = 4;
+            int left = cursorX - wx, right = wx + ww - cursorX;
+            int top = cursorY - wy, bottom = wy + wh - cursorY;
+            int gx = Math.Min(grip, Math.Max(4, ww / 4));
+            int gy = Math.Min(grip, Math.Max(4, wh / 4));
+            int mask = 0;
+            if (left <= gx || right <= gx)
+            {
+                if (left <= right) mask |= EdgeLeft; else mask |= EdgeRight;
+            }
+            if (top <= gy || bottom <= gy)
+            {
+                if (top <= bottom) mask |= EdgeTop; else mask |= EdgeBottom;
+            }
+            return mask;
+        }
+
+        /// <summary>从窗口中间起拖时，按拖动方向决定缩放的边。</summary>
+        public static int DirectionalEdges(double dx, double dy)
+        {
+            if (dx == 0 && dy == 0) return 0;
+            if (Math.Abs(dx) >= Math.Abs(dy)) return dx > 0 ? EdgeRight : EdgeLeft;
+            return dy > 0 ? EdgeBottom : EdgeTop;
+        }
+
+        /// <summary>按基准矩形和累计位移计算缩放后的矩形，保证不小于最小宽高。</summary>
+        public static void ApplyResize(int mask, int baseX, int baseY, int baseW, int baseH,
+            int dx, int dy, out int x, out int y, out int w, out int h)
+        {
+            x = baseX; y = baseY; w = baseW; h = baseH;
+            if (baseW < 1) baseW = 1;
+            if (baseH < 1) baseH = 1;
+
+            if ((mask & EdgeLeft) != 0)
+            {
+                int right = baseX + baseW;
+                int nx = baseX + dx;
+                if (nx > right - MinWidth) nx = right - MinWidth;
+                x = nx;
+                w = right - nx;
+            }
+            else if ((mask & EdgeRight) != 0)
+            {
+                w = Math.Max(MinWidth, baseW + dx);
+            }
+
+            if ((mask & EdgeTop) != 0)
+            {
+                int bottom = baseY + baseH;
+                int ny = baseY + dy;
+                if (ny > bottom - MinHeight) ny = bottom - MinHeight;
+                y = ny;
+                h = bottom - ny;
+            }
+            else if ((mask & EdgeBottom) != 0)
+            {
+                h = Math.Max(MinHeight, baseH + dy);
+            }
+        }
     }
 
     public sealed class SystemWindowTarget : IWindowTarget
@@ -172,14 +336,33 @@ namespace EdgePad
         public bool CycleWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return false;
-            if (Native.IsZoomed(hwnd)) return Native.ShowWindow(hwnd, 9);    // SW_RESTORE
-            return Native.ShowWindow(hwnd, 6);                               // SW_MINIMIZE
+            // 跨进程调用必须用 ShowWindowAsync：同步 ShowWindow 会阻塞在手势线程里，
+            // 且目标窗口的缩小动画/状态切换可能没走完，之后从任务视图/任务栏恢复时会出现
+            // “先显示成任务栏小缩略图再放大”的突兀过渡。异步投递让目标窗口按原生路径完成最小化。
+            if (Native.IsZoomed(hwnd)) return Native.ShowWindowAsync(hwnd, 9);    // SW_RESTORE
+            return Native.ShowWindowAsync(hwnd, 6);                               // SW_MINIMIZE
         }
 
         public bool MaximizeWindow(IntPtr hwnd)
         {
             if (hwnd == IntPtr.Zero) return false;
-            return Native.ShowWindow(hwnd, 3);                               // SW_MAXIMIZE
+            return Native.ShowWindowAsync(hwnd, 3);                               // SW_MAXIMIZE
+        }
+
+        public bool IsMaximized(IntPtr hwnd)
+        {
+            return hwnd != IntPtr.Zero && Native.IsZoomed(hwnd);
+        }
+
+        public void Restore(IntPtr hwnd)
+        {
+            if (hwnd != IntPtr.Zero) Native.ShowWindow(hwnd, 9);
+        }
+
+        public void SetWindowRect(IntPtr hwnd, int x, int y, int width, int height)
+        {
+            if (hwnd == IntPtr.Zero) return;
+            Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
         public bool TryGetCursor(out int x, out int y)
