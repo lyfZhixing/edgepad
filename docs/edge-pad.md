@@ -1075,7 +1075,7 @@ SHA256=01f4cc…
 ### 11.4 发版流程
 
 1. 改 `EdgePad.csproj` 的 `<Version>`（`AssemblyVersion` / `FileVersion` 同步）；
-2. 更新 `docs/release-notes.md`（发布说明里的 `__SIZE__` / `__SHA256__` 由 CI 填真实值）；
+2. 更新 `docs/release-notes.md`：**只保留当前版本的发布说明**，标题写成 `## EdgePad vX.Y.Z`（与 tag 一致），旧版本说明移到 `docs/release-notes-archive.md`；CI 也只截取当前 tag 对应的一节，不会把旧版本说明带进 Release；发布说明里的 `__SIZE__` / `__SHA256__` 由 CI 填真实值；
 3. 提交并打 tag：`git tag vX.Y.Z && git push origin main vX.Y.Z`；
 4. `.github/workflows/release.yml` 在 tag push 时自动 publish 单文件 exe、算 SHA256、创建 Release 并上传 `EdgePad.exe`（约 3 分钟）；
 5. 老版本的「检查更新」就能看到它。
