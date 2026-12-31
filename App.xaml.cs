@@ -938,6 +938,38 @@ namespace EdgePad
                 return;
             }
 
+            // 已记住管理员模式：普通权限手动启动时自动尝试提权一次（带 --admin-attempt 防止 UAC 被拒后循环拉起）
+            try
+            {
+                bool trayArg = false, adminAttempt = false;
+                foreach (var a in e.Args)
+                {
+                    if (a == "--tray") trayArg = true;
+                    if (a == "--admin-attempt") adminAttempt = true;
+                }
+                var bootPrefs = Settings.Load();
+                if (bootPrefs.RunAsAdministrator && !Tray.IsAdministrator() && !trayArg && !adminAttempt)
+                {
+                    string exe = Autostart.ExePath;
+                    if (!string.IsNullOrEmpty(exe))
+                    {
+                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = exe,
+                            Arguments = "--relaunch --admin-attempt",
+                            UseShellExecute = true,
+                            Verb = "runas"
+                        });
+                        Shutdown();
+                        return;
+                    }
+                }
+            }
+            catch
+            {
+                // 用户取消 UAC 或提权失败：按普通权限继续启动
+            }
+
             StartShowListener();
             var cleanup = new Thread(Updates.CleanUp) { IsBackground = true, Name = "EdgePad.UpdateCleanup" };
             cleanup.Start();

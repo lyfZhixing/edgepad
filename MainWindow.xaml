@@ -73,6 +73,13 @@
               <TextBlock Text="悬浮窗" FontSize="12" VerticalAlignment="Center"/>
             </StackPanel>
           </Button>
+          <!-- 管理员模式开关（位于总开关左侧）：开启后记住选择，登录 Windows 自动以管理员权限静默启动 -->
+          <Button x:Name="BtnAdmin" Style="{StaticResource GhostButton}" Padding="12,6" Margin="0,0,10,0">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse x:Name="DotAdmin" Width="6" Height="6" Fill="#4B5068" Margin="0,0,7,0" VerticalAlignment="Center"/>
+              <TextBlock x:Name="TxtAdmin" Text="普通权限" FontSize="12" VerticalAlignment="Center"/>
+            </StackPanel>
+          </Button>
           <!-- 全局手势总开关 -->
           <Border Background="#181A25" BorderBrush="#2A2E44" BorderThickness="1"
                   CornerRadius="9" Padding="11,5">

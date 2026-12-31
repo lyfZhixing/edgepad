@@ -129,6 +129,15 @@ namespace EdgePad
         public double DebugSy { get { return _sy; } }
         public int DebugSteps { get { return _steps; } }
 
+        // 方案级覆盖解析：当前生效方案若覆盖了四边宽度 / 防误触设置则优先使用，未覆盖（null）回落到通用方案全局值
+        private double BandL() { var sc = S.EffectiveScene; return sc != null && sc.BandL.HasValue ? sc.BandL.Value : S.BandL; }
+        private double BandR() { var sc = S.EffectiveScene; return sc != null && sc.BandR.HasValue ? sc.BandR.Value : S.BandR; }
+        private double BandT() { var sc = S.EffectiveScene; return sc != null && sc.BandT.HasValue ? sc.BandT.Value : S.BandT; }
+        private double BandB() { var sc = S.EffectiveScene; return sc != null && sc.BandB.HasValue ? sc.BandB.Value : S.BandB; }
+        private bool PalmGuardOn() { var sc = S.EffectiveScene; return sc != null && sc.PalmGuard.HasValue ? sc.PalmGuard.Value : S.PalmGuard; }
+        private bool PalmBlockPointerOn() { var sc = S.EffectiveScene; return sc != null && sc.PalmBlockPointer.HasValue ? sc.PalmBlockPointer.Value : S.PalmBlockPointer; }
+        private List<PalmZoneRect> PalmZonesEff() { var sc = S.EffectiveScene; return sc != null && sc.PalmZones != null ? sc.PalmZones : S.ExtraPalmZones; }
+
         private double EffBand(double normal)
         {
             if (!VideoMode.On) return normal;
@@ -143,16 +152,17 @@ namespace EdgePad
             // 视频模式下自动放行四条边缘带及四个角落，避免自定义左上/右上/左下/右下防误触区吞掉观影控制与四角双击
             if (VideoMode.On)
             {
-                if (nx <= EffBand(S.BandL) || nx >= 1 - EffBand(S.BandR)
-                    || ny <= EffBand(S.BandT) || ny >= 1 - EffBand(S.BandB))
+                if (nx <= EffBand(BandL()) || nx >= 1 - EffBand(BandR())
+                    || ny <= EffBand(BandT()) || ny >= 1 - EffBand(BandB()))
                     return false;
             }
-            // 统一防误触区列表（默认含右下角，用户可自由增删、开关或拖拽调大小/位置）
-            if (S.ExtraPalmZones != null)
+            // 统一防误触区列表（默认含右下角，用户可自由增删、开关或拖拽调大小/位置）；优先取当前生效方案的覆盖列表
+            var zones = PalmZonesEff();
+            if (zones != null)
             {
-                for (int i = 0; i < S.ExtraPalmZones.Count; i++)
+                for (int i = 0; i < zones.Count; i++)
                 {
-                    var z = S.ExtraPalmZones[i];
+                    var z = zones[i];
                     if (z != null && z.Contains(nx, ny)) return true;
                 }
             }
@@ -343,7 +353,7 @@ namespace EdgePad
         /// <summary>识别并剔除“手掌”触点：起点在手掌区、且静止超过 150ms。</summary>
         private List<Contact> ApplyPalmGuard(List<Contact> all, int maxX, int maxY, long now, ref int ccEff)
         {
-            if (!S.PalmGuard || all == null) { _palm.Clear(); return all; }
+            if (!PalmGuardOn() || all == null) { _palm.Clear(); return all; }
 
             // 每帧都 new 一遍集合会在 125Hz 上白烧 GC：改成复用
             var seen = _palmSeen;
@@ -393,7 +403,7 @@ namespace EdgePad
                 kept.Add(c);
             }
             // 当板上全部触点都落在防误触区内（没有其它正常手指在操作）时，按开关决定是否同步拦截系统原生光标移动与点击
-            if (!DryRun && S.PalmBlockPointer && kept.Count == 0)
+            if (!DryRun && PalmBlockPointerOn() && kept.Count == 0)
             {
                 ClickSuppressor.FreezePointer(120);
             }
@@ -1769,11 +1779,12 @@ namespace EdgePad
             if (spec.Kind == "mouse") return MouseAction.Click(spec.Value);
             if (spec.Kind == "keys")
             {
-                // 窗口贴左/右半屏走原生 Win32 幂等贴边，避免 Windows Win+Left/Right 循环把已贴左窗口甩到右半屏
+                // 贴左/贴右半屏：恢复系统原生 Win+Left/Right（保留 DWM 过渡动画与“先还原再贴另一侧”的两步逻辑），
+                // 仅拦截同侧重复请求避免跳反；异步注入不阻塞 UI 线程，避免 Edge 多标签连续贴边卡顿。
                 if (string.Equals(spec.Value, "Win+Left", StringComparison.OrdinalIgnoreCase))
-                    return ForegroundApp.SnapForegroundHalf(left: true) || KeySender.SendChord(spec.Value);
+                    return ForegroundApp.RequestSnapHalf(left: true);
                 if (string.Equals(spec.Value, "Win+Right", StringComparison.OrdinalIgnoreCase))
-                    return ForegroundApp.SnapForegroundHalf(left: false) || KeySender.SendChord(spec.Value);
+                    return ForegroundApp.RequestSnapHalf(left: false);
                 return KeySender.SendChord(spec.Value);
             }
             if (spec.Kind == "scroll")
@@ -1854,8 +1865,8 @@ namespace EdgePad
         /// <summary>角落：同时落在一条竖边带和一条横边带里。四角共 10%×10% 的板面。</summary>
         private string HitCorner(double nx, double ny)
         {
-            bool left = nx <= EffBand(S.BandL), right = nx >= 1 - EffBand(S.BandR);
-            bool top = ny <= EffBand(S.BandT), bottom = ny >= 1 - EffBand(S.BandB);
+            bool left = nx <= EffBand(BandL()), right = nx >= 1 - EffBand(BandR());
+            bool top = ny <= EffBand(BandT()), bottom = ny >= 1 - EffBand(BandB());
             if (left && top) return "TL";
             if (right && top) return "TR";
             if (left && bottom) return "BL";
@@ -1865,10 +1876,10 @@ namespace EdgePad
 
         private string HitEdge(double nx, double ny)
         {
-            if (nx <= EffBand(S.BandL)) return "L";
-            if (nx >= 1 - EffBand(S.BandR)) return "R";
-            if (ny <= EffBand(S.BandT)) return "T";
-            if (ny >= 1 - EffBand(S.BandB)) return "B";
+            if (nx <= EffBand(BandL())) return "L";
+            if (nx >= 1 - EffBand(BandR())) return "R";
+            if (ny <= EffBand(BandT())) return "T";
+            if (ny >= 1 - EffBand(BandB())) return "B";
             return null;
         }
 

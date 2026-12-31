@@ -727,6 +727,43 @@ namespace EdgePad
                 }
             }
 
+            // BU4.1 视频模式 TR 右上角双击退出时，全屏状态下同步退出播放器/浏览器全屏
+            {
+                var prevFs = VideoMode.ForegroundFullscreenResolver;
+                var prevProc = VideoMode.ForegroundProcessResolver;
+                var acts = new List<string>();
+                Action<string, string> rec = (id, det) => acts.Add(id + ":" + det);
+                VideoMode.ActionExecuted += rec;
+                try
+                {
+                    VideoMode.ForegroundProcessResolver = () => "msedge";
+
+                    VideoMode.Set(true);
+                    VideoMode.ForegroundFullscreenResolver = () => false;
+                    bool r1 = VideoMode.TryHandleDoubleTap("TR", Settings.CreateDefault(), dryRun: true);
+                    bool noFsOk = r1 && !VideoMode.On && acts.Contains("video.exit:TR.tap2")
+                        && !acts.Exists(x => x.StartsWith("video.exitfullscreen", StringComparison.Ordinal));
+
+                    acts.Clear();
+                    VideoMode.Set(true);
+                    VideoMode.ForegroundFullscreenResolver = () => true;
+                    bool r2 = VideoMode.TryHandleDoubleTap("TR", Settings.CreateDefault(), dryRun: true);
+                    bool fsOk = r2 && !VideoMode.On && acts.Contains("video.exit:TR.tap2")
+                        && acts.Exists(x => x.StartsWith("video.exitfullscreen:Esc", StringComparison.Ordinal));
+
+                    CheckBool(sb, "视频模式右上角双击退出：全屏时同步退出播放器全屏，窗口化时只退视频模式",
+                        () => noFsOk && fsOk,
+                        "窗口化=" + noFsOk + " 全屏=" + fsOk + " 动作=" + string.Join(",", acts));
+                }
+                finally
+                {
+                    VideoMode.ActionExecuted -= rec;
+                    VideoMode.ForegroundFullscreenResolver = prevFs;
+                    VideoMode.ForegroundProcessResolver = prevProc;
+                    VideoMode.Set(false);
+                }
+            }
+
             // BU5 视频模式多指：双指长按 350ms 临时 2×（抬手恢复）+ 三指右滑切集
             {
                 var vActs = new List<string>();
@@ -2627,6 +2664,138 @@ namespace EdgePad
 
                 return normalGlobal && maxOk && fullWins && lockMax && lockGlobal && roundtripOk && classifyOk;
             }, "多触控板情景方案匹配、槽位继承或窗口状态分类异常");
+
+            CheckBool(sb, "方案级边缘宽度与防误触覆盖：克隆隔离、配置往返与清除恢复继承", () =>
+            {
+                var sc = new SceneProfile
+                {
+                    Id = "sc_edge",
+                    Name = "窄边方案",
+                    TriggerMode = SceneTriggerModes.Any,
+                    BandL = 0.18, BandR = 0.12, BandT = 0.09, BandB = 0.07,
+                    PalmGuard = false, PalmBlockPointer = false,
+                    PalmZones = new List<PalmZoneRect>
+                    {
+                        new PalmZoneRect { Name = "左上防误触", X0 = 0, Y0 = 0, X1 = 0.2, Y1 = 0.25, Enabled = true }
+                    }
+                };
+                sc.Normalize();
+                var clone = sc.Clone();
+                clone.PalmZones[0].X1 = 0.5;
+                bool cloneOk = clone.BandL == 0.18 && clone.PalmGuard == false && clone.PalmBlockPointer == false
+                    && Math.Abs(sc.PalmZones[0].X1 - 0.2) < 1e-6 && Math.Abs(clone.PalmZones[0].X1 - 0.5) < 1e-6;
+
+                var s = Settings.CreateDefault();
+                s.SceneProfiles.Add(sc);
+                var parsed = GestureProfile.Parse(GestureProfile.FromSettings(s).ToJson());
+                var dst = Settings.CreateDefault();
+                parsed.ApplyTo(dst);
+                bool roundtrip = dst.SceneProfiles.Count == 1
+                    && dst.SceneProfiles[0].BandL == 0.18 && dst.SceneProfiles[0].BandB == 0.07
+                    && dst.SceneProfiles[0].PalmGuard == false && dst.SceneProfiles[0].PalmBlockPointer == false
+                    && dst.SceneProfiles[0].PalmZones != null && dst.SceneProfiles[0].PalmZones.Count == 1
+                    && dst.SceneProfiles[0].HasEdgePalmOverride;
+
+                var plain = new SceneProfile { Id = "sc_plain", Name = "继承方案" };
+                plain.Normalize();
+                bool inheritOk = !plain.HasEdgePalmOverride && plain.BandL == null && plain.PalmZones == null;
+                clone.ClearEdgePalmOverrides();
+                bool cleared = !clone.HasEdgePalmOverride && clone.BandL == null && clone.PalmZones == null;
+                return cloneOk && roundtrip && inheritOk && cleared;
+            }, "方案级边缘宽度/防误触覆盖的克隆、克隆隔离、同步往返或恢复继承异常");
+
+            CheckBool(sb, "引擎按生效方案读取四边宽度与防误触覆盖：方案覆盖生效、未覆盖回退通用", () =>
+            {
+                long t1 = 1000;
+                Func<long> clock = () => t1;
+                // 通用左边缘 10%：x=270/1800=15% 不在边缘带内，不触发
+                var normalBands = Play(e =>
+                {
+                    Feed(e, 1, 270, 700); t1 += 20;
+                    Feed(e, 1, 270, 600); t1 += 20;
+                    Feed(e, 0, 0, 0);
+                }, s => { s.BandL = 0.10; s.EffectiveScene = null; }, clock, true);
+                // 生效方案覆盖 BandL=22%：同一位置进入左边缘带，触发 L.up
+                var sceneBand = Play(e =>
+                {
+                    Feed(e, 1, 270, 700); t1 += 20;
+                    Feed(e, 1, 270, 600); t1 += 20;
+                    Feed(e, 0, 0, 0);
+                }, s =>
+                {
+                    s.BandL = 0.10;
+                    var sc = new SceneProfile { Id = "sc_w", Name = "宽边", TriggerMode = SceneTriggerModes.Any, BandL = 0.22 };
+                    sc.Normalize();
+                    s.SceneProfiles.Add(sc);
+                    s.EffectiveScene = sc;
+                }, clock, true);
+
+                // 通用默认右下防误触区 (0.72,0.62)-(1,1)：右下 R 边缘滑动被手掌区吞掉
+                long t2 = 2000;
+                Func<long> clock2 = () => t2;
+                var globalPalm = Play(e =>
+                {
+                    Feed(e, 1, 1720, 1080); t2 += 20;
+                    Feed(e, 1, 1720, 950); t2 += 20;
+                    Feed(e, 0, 0, 0);
+                }, s => { s.PalmGuard = true; s.EffectiveScene = null; }, clock2, true);
+                // 生效方案覆盖为空防误触区（PalmZones = 空列表）：同一滑动正常触发 R.up
+                var scenePalm = Play(e =>
+                {
+                    Feed(e, 1, 1720, 1080); t2 += 20;
+                    Feed(e, 1, 1720, 950); t2 += 20;
+                    Feed(e, 0, 0, 0);
+                }, s =>
+                {
+                    s.PalmGuard = true;
+                    var sc = new SceneProfile
+                    {
+                        Id = "sc_p", Name = "无掌托", TriggerMode = SceneTriggerModes.Any,
+                        PalmGuard = true, PalmZones = new List<PalmZoneRect>()
+                    };
+                    sc.Normalize();
+                    s.SceneProfiles.Add(sc);
+                    s.EffectiveScene = sc;
+                }, clock2, true);
+
+                bool ok1 = normalBands.Count == 0 && sceneBand.Count > 0 && sceneBand[0] == "L.up";
+                bool ok2 = globalPalm.Count == 0 && scenePalm.Count > 0 && scenePalm[0] == "R.up";
+                return ok1 && ok2;
+            }, "引擎未按生效方案应用四边宽度或防误触区覆盖");
+
+            CheckBool(sb, "窗口贴边识别：已贴同侧半屏判定用于幂等拦截，最大化/普通窗口不误判", () =>
+            {
+                var work = new Native.RECT { Left = 0, Top = 0, Right = 1920, Bottom = 1032 };
+                var left = new Native.RECT { Left = 0, Top = 0, Right = 960, Bottom = 1032 };
+                var right = new Native.RECT { Left = 960, Top = 0, Right = 1920, Bottom = 1032 };
+                var normal = new Native.RECT { Left = 100, Top = 100, Right = 900, Bottom = 700 };
+                bool l = ForegroundApp.ClassifySnapHalf(work, left, true, false, false) == ForegroundApp.SnapHalfSide.Left;
+                bool r = ForegroundApp.ClassifySnapHalf(work, right, true, false, false) == ForegroundApp.SnapHalfSide.Right;
+                bool n = ForegroundApp.ClassifySnapHalf(work, normal, true, false, false) == ForegroundApp.SnapHalfSide.None;
+                bool z = ForegroundApp.ClassifySnapHalf(work, left, true, true, false) == ForegroundApp.SnapHalfSide.None;
+                bool f = ForegroundApp.ClassifySnapHalf(work, left, true, false, true) == ForegroundApp.SnapHalfSide.None;
+                return l && r && n && z && f;
+            }, "贴边状态识别异常，可能造成同侧重复贴边跳反或漏拦截");
+
+            CheckBool(sb, "管理员模式偏好可持久化且不随手势云同步覆盖", () =>
+            {
+                string tmp = Path.Combine(Path.GetTempPath(), "edgepad-adminpref-" + Guid.NewGuid().ToString("N") + ".json");
+                try
+                {
+                    var s = Settings.CreateDefault();
+                    bool defOff = !s.RunAsAdministrator;
+                    s.RunAsAdministrator = true;
+                    s.Save(tmp);
+                    var back = Settings.Load(tmp);
+                    bool persisted = back.RunAsAdministrator;
+                    // 手势方案（导出/云同步）不包含机器相关设置，解析后不应改变本地管理员偏好
+                    var dst = Settings.CreateDefault();
+                    GestureProfile.Parse(GestureProfile.FromSettings(s).ToJson()).ApplyTo(dst);
+                    bool notSynced = !dst.RunAsAdministrator;
+                    return defOff && persisted && notSynced;
+                }
+                finally { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } }
+            }, "管理员模式偏好持久化异常");
 
             CheckBool(sb, "情景方案联动视频模式：全屏自动进出且不干扰手动开启的视频模式", () =>
             {

@@ -66,11 +66,60 @@ namespace EdgePad
         public bool AutoVideoMode { get; set; }
         public Dictionary<string, ActionSpec> Bindings { get; set; } = new Dictionary<string, ActionSpec>(StringComparer.Ordinal);
 
+        // 方案级覆盖：四边缘触发带宽度、防误触总开关 / 指针屏蔽与防误触区列表。
+        // 为 null 时表示继承「通用方案」的全局设置；旧配置没有这些字段，读取后保持 null 即自动继承。
+        public double? BandL { get; set; }
+        public double? BandR { get; set; }
+        public double? BandT { get; set; }
+        public double? BandB { get; set; }
+        public bool? PalmGuard { get; set; }
+        public bool? PalmBlockPointer { get; set; }
+        public List<PalmZoneRect> PalmZones { get; set; }
+
+        /// <summary>本方案是否覆盖了边缘宽度或防误触配置。</summary>
+        public bool HasEdgePalmOverride
+        {
+            get
+            {
+                return BandL.HasValue || BandR.HasValue || BandT.HasValue || BandB.HasValue
+                    || PalmGuard.HasValue || PalmBlockPointer.HasValue || PalmZones != null;
+            }
+        }
+
+        /// <summary>清除本方案的边缘宽度与防误触覆盖，恢复继承通用方案。</summary>
+        public void ClearEdgePalmOverrides()
+        {
+            BandL = null; BandR = null; BandT = null; BandB = null;
+            PalmGuard = null; PalmBlockPointer = null;
+            PalmZones = null;
+        }
+
+        private static double? NormalizeBand(double? v)
+        {
+            if (!v.HasValue) return null;
+            double d = v.Value;
+            if (double.IsNaN(d) || double.IsInfinity(d)) return null;
+            return Math.Min(0.45, Math.Max(0.02, d));
+        }
+
         public void Normalize()
         {
             if (string.IsNullOrWhiteSpace(Id)) Id = "scene_" + Guid.NewGuid().ToString("N").Substring(0, 8);
             if (string.IsNullOrWhiteSpace(Name)) Name = "未命名方案";
             TriggerMode = SceneTriggerModes.Normalize(TriggerMode);
+            BandL = NormalizeBand(BandL);
+            BandR = NormalizeBand(BandR);
+            BandT = NormalizeBand(BandT);
+            BandB = NormalizeBand(BandB);
+            if (PalmZones != null)
+            {
+                for (int i = PalmZones.Count - 1; i >= 0; i--)
+                {
+                    if (PalmZones[i] == null) PalmZones.RemoveAt(i);
+                    else PalmZones[i].Normalize();
+                }
+                while (PalmZones.Count > 8) PalmZones.RemoveAt(PalmZones.Count - 1);
+            }
             if (Processes == null) Processes = new List<string>();
             var dedup = new List<string>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -100,8 +149,26 @@ namespace EdgePad
                 TriggerMode = SceneTriggerModes.Normalize(TriggerMode),
                 Processes = Processes != null ? new List<string>(Processes) : new List<string>(),
                 AutoVideoMode = AutoVideoMode,
+                BandL = BandL,
+                BandR = BandR,
+                BandT = BandT,
+                BandB = BandB,
+                PalmGuard = PalmGuard,
+                PalmBlockPointer = PalmBlockPointer,
+                PalmZones = null,
                 Bindings = new Dictionary<string, ActionSpec>(StringComparer.Ordinal)
             };
+            if (PalmZones != null)
+            {
+                c.PalmZones = new List<PalmZoneRect>();
+                for (int i = 0; i < PalmZones.Count && c.PalmZones.Count < 8; i++)
+                {
+                    if (PalmZones[i] == null) continue;
+                    var z = PalmZones[i].Clone();
+                    z.Normalize();
+                    c.PalmZones.Add(z);
+                }
+            }
             if (Bindings != null)
             {
                 foreach (var kv in Bindings)

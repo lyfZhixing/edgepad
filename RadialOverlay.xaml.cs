@@ -28,6 +28,10 @@ namespace EdgePad
         private const double SubR0 = 132.0;
         private const double SubR1 = 198.0;
         private const double SubArcTotalDeg = 110.0;
+        // 内环/外环标签统一字号与高度，避免不同扇区、不同环的文本行高不一致
+        private const double LabelWidth = 66.0;
+        private const double LabelHeight = 18.0;
+        private const double LabelFontSize = 11.5;
 
         private static readonly Brush SectorBg = Freeze(new SolidColorBrush(Color.FromArgb(0xE6, 0x17, 0x1A, 0x26)));
         private static readonly Brush SectorBd = Freeze(new SolidColorBrush(Color.FromArgb(0xD0, 0x2F, 0x35, 0x4E)));
@@ -121,15 +125,18 @@ namespace EdgePad
                 Point lp = PolarToCartesian(Cx, Cy, midR, centerDeg);
                 var tb = new TextBlock
                 {
-                    Width = 64,
+                    Width = LabelWidth,
+                    Height = LabelHeight,
+                    LineHeight = LabelHeight,
+                    LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                     TextAlignment = TextAlignment.Center,
-                    FontSize = 11.5,
+                    FontSize = LabelFontSize,
                     FontWeight = FontWeights.Medium,
                     Foreground = TextPrimary,
                     TextTrimming = TextTrimming.CharacterEllipsis
                 };
-                Canvas.SetLeft(tb, lp.X - 32);
-                Canvas.SetTop(tb, lp.Y - 9);
+                Canvas.SetLeft(tb, lp.X - LabelWidth / 2);
+                Canvas.SetTop(tb, lp.Y - LabelHeight / 2);
                 InnerLayer.Children.Add(tb);
                 _innerLabels[i] = tb;
             }
@@ -305,16 +312,19 @@ namespace EdgePad
                         var tb = new TextBlock
                         {
                             Text = child != null ? (child.Label ?? "") : "",
-                            Width = 66,
+                            Width = LabelWidth,
+                            Height = LabelHeight,
+                            LineHeight = LabelHeight,
+                            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
                             TextAlignment = TextAlignment.Center,
-                            FontSize = 11,
+                            FontSize = LabelFontSize,
                             FontWeight = isSubHover ? FontWeights.SemiBold : FontWeights.Normal,
                             Foreground = isSubFlash ? TextFlash : (isSubHover ? TextAccent : TextPrimary),
                             TextTrimming = TextTrimming.CharacterEllipsis,
                             Opacity = inOuter ? 1.0 : 0.80
                         };
-                        Canvas.SetLeft(tb, lp.X - 33);
-                        Canvas.SetTop(tb, lp.Y - 8);
+                        Canvas.SetLeft(tb, lp.X - LabelWidth / 2);
+                        Canvas.SetTop(tb, lp.Y - LabelHeight / 2);
                         SubLayer.Children.Add(tb);
                     }
                 }

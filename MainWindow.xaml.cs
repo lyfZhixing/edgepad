@@ -34,6 +34,8 @@ namespace EdgePad
         private double _gapP50, _procP50, _procP99;
         private string _tab = "edge";
         private string _editSceneId;             // null = 编辑通用方案，否则为正在编辑的 SceneProfile.Id
+        private List<PalmZoneRect> _scenePadZones; // 编辑专属方案时画布使用的防误触区工作副本（避免拖动继承区污染全局列表）
+        private DispatcherTimer _bandSaveTimer;
         private bool _syncingSceneUi;
         private long _lastScenePollMs;
         private ForegroundWindowState _lastFgState;
@@ -93,8 +95,7 @@ namespace EdgePad
 
             _engine.S = Settings.Load();
             _engine.Fired += OnActionFired;
-            if (_engine.S.StartWithWindows) Autostart.Set(true);
-            else Autostart.SyncIfEnabled();
+            InitAutostartOnLaunch();
             _engine.Notify += OnNotify;
             _engine.Trace += LogTrace;
             Brightness.Changed += OnBrightnessChanged;
@@ -242,6 +243,8 @@ namespace EdgePad
             _ui = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
             _ui.Tick += OnTick;
             _ui.Start();
+            _bandSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(350) };
+            _bandSaveTimer.Tick += (s, e) => { _bandSaveTimer.Stop(); _engine.S.Save(); };
 
             SourceInitialized += (s, e) => InitHid();
 
@@ -284,6 +287,8 @@ namespace EdgePad
             BtnReset.Click += OnReset;
             BtnProfile.Click += (s, e) => OpenProfileDialog();
             BtnFloat.Click += (s, e) => ToggleMini();
+            BtnAdmin.Click += (s, e) => OnAdminButtonClick();
+            UpdateAdminUi();
             ContentRendered += (s, e) =>
             {
                 if (_startMini) ToggleMini();
@@ -576,14 +581,19 @@ namespace EdgePad
 
             if (_mini != null && (changed || rateTick))
             {
-                _mini.Pad.PalmOn = Pad.PalmOn;
-                _mini.Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
+                // 迷你窗展示当前“生效方案”的边缘宽度与防误触配置（而非正在编辑的方案）
+                var effSc = _engine.S.EffectiveScene;
+                _mini.Pad.PalmOn = effSc != null && effSc.PalmGuard.HasValue ? effSc.PalmGuard.Value : _engine.S.PalmGuard;
+                _mini.Pad.ExtraPalmZones = effSc != null && effSc.PalmZones != null ? effSc.PalmZones : _engine.S.ExtraPalmZones;
                 _mini.Pad.VideoPreview = VideoMode.On;
                 _mini.Pad.VideoBand = _engine.S.VideoBand;
                 _mini.Pad.VideoImmersive = _engine.S.VideoImmersive;
                 _mini.UpdateState(_contacts, _curMaxX, _curMaxY, _lastRate, _gapP50, _procP50,
                                   _maxContacts, _source.DeviceCount, _contacts.Count,
-                                  Pad.BandL, Pad.BandR, Pad.BandT, Pad.BandB);
+                                  effSc != null && effSc.BandL.HasValue ? effSc.BandL.Value : _engine.S.BandL,
+                                  effSc != null && effSc.BandR.HasValue ? effSc.BandR.Value : _engine.S.BandR,
+                                  effSc != null && effSc.BandT.HasValue ? effSc.BandT.Value : _engine.S.BandT,
+                                  effSc != null && effSc.BandB.HasValue ? effSc.BandB.Value : _engine.S.BandB);
             }
         }
 
@@ -946,9 +956,135 @@ namespace EdgePad
             }
         }
 
-        private void RestartAsAdministrator()
+        /// <summary>弹出全屏十字准星拾取遮罩，返回用户单击选中的程序进程名与友好名称。</summary>
+        private bool TryPickApplication(out string proc, out string friendly)
         {
-            if (Tray.IsAdministrator()) return;
+            proc = "";
+            friendly = "";
+            try
+            {
+                var picker = new AppPickerWindow();
+                if (IsVisible) picker.Owner = this;
+                bool? ok = picker.ShowDialog();
+                if (ok == true && !string.IsNullOrEmpty(picker.PickedProcess))
+                {
+                    proc = picker.PickedProcess;
+                    friendly = picker.PickedFriendly ?? "";
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                LogTrace("程序拾取失败：" + ex.Message);
+            }
+            return false;
+        }
+
+        private static void RefreshSceneProcFriendly(SceneProfile sp, TextBlock hint)
+        {
+            if (hint == null) return;
+            if (sp == null || sp.Processes == null || sp.Processes.Count == 0)
+                hint.Text = "当前未选择程序（留空 = 匹配任意程序）；点击「+ 拾取程序」后鼠标变为十字准星，单击目标窗口即可";
+            else
+                hint.Text = "已选：" + string.Join("、", sp.Processes.ConvertAll(x => ForegroundApp.GetAppDisplayLabel(x)));
+        }
+
+        private void InitAutostartOnLaunch()
+        {
+            try
+            {
+                if (_engine.S.StartWithWindows) Autostart.Set(true);
+                else Autostart.SyncIfEnabled();
+
+                // 管理员实例：对齐登录提权计划任务（开启则创建/刷新，关闭则删除并恢复普通自启）
+                if (Tray.IsAdministrator())
+                {
+                    bool runAsAdmin = _engine.S.RunAsAdministrator;
+                    bool startWithWin = _engine.S.StartWithWindows;
+                    System.Threading.Tasks.Task.Run(() => AdminAutostart.SyncAtStartup(runAsAdmin, startWithWin));
+                }
+            }
+            catch (Exception ex)
+            {
+                LogTrace("初始化开机自启失败：" + ex.Message);
+            }
+        }
+
+        private void UpdateAdminUi()
+        {
+            if (BtnAdmin == null) return;
+            bool admin = Tray.IsAdministrator();
+            bool pref = _engine != null && _engine.S != null && _engine.S.RunAsAdministrator;
+            if (DotAdmin != null)
+                DotAdmin.Fill = new SolidColorBrush(admin ? Color.FromRgb(0xF5, 0x9E, 0x0B) : Color.FromRgb(0x4B, 0x50, 0x68));
+            if (TxtAdmin != null) TxtAdmin.Text = admin ? "管理员" : "普通权限";
+            BtnAdmin.ToolTip = admin
+                ? (pref
+                    ? "管理员模式已开启：登录 Windows 后自动以管理员权限静默启动（无需 UAC）。点击关闭并重启为普通权限"
+                    : "当前已以管理员身份运行。点击开启管理员模式记忆，之后登录 Windows 自动以管理员启动")
+                : (pref
+                    ? "已记住管理员模式但当前为普通权限（可能取消了 UAC）。点击以管理员身份重启"
+                    : "管理员模式未开启：点击以管理员身份重启并记住该选择，重启电脑后仍自动以管理员启动");
+        }
+
+        private void OnAdminButtonClick()
+        {
+            bool admin = Tray.IsAdministrator();
+
+            if (!admin)
+            {
+                // 普通权限 → 开启管理员模式并立即以管理员身份重启
+                _engine.S.RunAsAdministrator = true;
+                _engine.S.Save();
+                UpdateAdminUi();
+                if (!LaunchElevatedRelaunch())
+                {
+                    _engine.S.RunAsAdministrator = false;
+                    _engine.S.Save();
+                    UpdateAdminUi();
+                }
+                return;
+            }
+
+            if (!_engine.S.RunAsAdministrator)
+            {
+                // 已是管理员（例如托盘里临时提权启动过）→ 点击只开启“记忆”，无需重启
+                _engine.S.RunAsAdministrator = true;
+                _engine.S.Save();
+                if (_engine.S.StartWithWindows)
+                {
+                    string err;
+                    bool ok = AdminAutostart.Enable(out err);
+                    OnNotify(ok
+                        ? "管理员模式已开启：重启电脑后仍会自动以管理员权限启动"
+                        : ("管理员模式已开启，但登录自启任务创建失败：" + err));
+                    LogTrace("管理员登录自启任务：" + (ok ? "已创建" : ("失败 " + err)));
+                }
+                else
+                {
+                    AdminAutostart.Disable(out _);
+                    OnNotify("管理员模式已开启（开机启动已关闭，手动启动时将请求管理员权限）");
+                }
+                UpdateAdminUi();
+                return;
+            }
+
+            // 管理员 + 已记忆 → 关闭管理员模式：删除提权任务，恢复普通开机自启，重启为普通权限
+            _engine.S.RunAsAdministrator = false;
+            _engine.S.Save();
+            string derr;
+            bool removed = AdminAutostart.Disable(out derr);
+            if (!removed) LogTrace("删除管理员登录自启任务失败：" + derr);
+            if (_engine.S.StartWithWindows) Autostart.Set(true);
+            bool relaunched = LaunchAsNormalUserRelaunch();
+            OnNotify(relaunched ? "已关闭管理员模式，正在以普通权限重启…" : "已关闭管理员模式，下次启动生效");
+            UpdateAdminUi();
+        }
+
+        /// <summary>以管理员身份重启当前程序（UAC 提权）。返回 false 表示用户取消或启动失败。</summary>
+        private bool LaunchElevatedRelaunch()
+        {
+            if (Tray.IsAdministrator()) return false;
             try { _engine.S.Save(); } catch { }
 
             string exe = Environment.ProcessPath;
@@ -956,14 +1092,14 @@ namespace EdgePad
             {
                 try { exe = Process.GetCurrentProcess().MainModule?.FileName; } catch { }
             }
-            if (string.IsNullOrEmpty(exe)) return;
+            if (string.IsNullOrEmpty(exe)) return false;
 
             try
             {
                 var psi = new ProcessStartInfo
                 {
                     FileName = exe,
-                    Arguments = IsVisible ? "--relaunch" : "--relaunch --tray",
+                    Arguments = IsVisible ? "--relaunch --admin-attempt" : "--relaunch --admin-attempt --tray",
                     UseShellExecute = true,
                     Verb = "runas"
                 };
@@ -971,16 +1107,46 @@ namespace EdgePad
                 LogTrace("正在以管理员身份重启 EdgePad…");
                 _reallyExit = true;
                 ExitApp();
+                return true;
             }
             catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
             {
                 // 用户在 UAC 弹窗点击了「否」，保持当前普通进程继续运行
                 LogTrace("已取消以管理员身份重启");
+                return false;
             }
             catch (Exception ex)
             {
                 LogTrace("以管理员身份重启失败：" + ex.Message);
+                return false;
             }
+        }
+
+        /// <summary>从管理员进程降权重启：交给当前登录用户的 explorer.exe 启动，避免子进程继承管理员令牌。</summary>
+        private bool LaunchAsNormalUserRelaunch()
+        {
+            try { _engine.S.Save(); } catch { }
+            string exe = Autostart.ExePath;
+            if (string.IsNullOrEmpty(exe)) return false;
+            try
+            {
+                string args = "\"" + exe + "\" " + (IsVisible ? "--relaunch" : "--relaunch --tray");
+                Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = true });
+                LogTrace("正在以普通权限重启 EdgePad…");
+                _reallyExit = true;
+                ExitApp();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                LogTrace("以普通权限重启失败：" + ex.Message);
+                return false;
+            }
+        }
+
+        private void RestartAsAdministrator()
+        {
+            LaunchElevatedRelaunch();
         }
 
         private void OnAutoUpdateToggled()
@@ -1151,17 +1317,60 @@ namespace EdgePad
         {
             if (_applying) return;
             bool on = ChkStartup.IsChecked == true;
-            if (!Autostart.Set(on))
+            bool admin = Tray.IsAdministrator();
+            string msg;
+
+            if (!on)
             {
-                _applying = true;
-                ChkStartup.IsChecked = !on;
-                _applying = false;
-                OnNotify("开机启动设置失败（注册表写入被拒绝）");
-                return;
+                bool ok = Autostart.Set(false);
+                if (admin && AdminAutostart.IsInstalled()) AdminAutostart.Disable(out _);
+                if (!ok)
+                {
+                    _applying = true;
+                    ChkStartup.IsChecked = !on;
+                    _applying = false;
+                    OnNotify("开机启动设置失败（注册表写入被拒绝）");
+                    return;
+                }
+                msg = "已取消开机启动";
             }
+            else if (_engine.S.RunAsAdministrator && admin)
+            {
+                string err;
+                if (AdminAutostart.Enable(out err))
+                {
+                    msg = "已设为开机启动（管理员权限静默启动）";
+                }
+                else if (Autostart.Set(true))
+                {
+                    msg = "已设为开机启动（普通权限；管理员计划任务创建失败）";
+                    LogTrace("管理员计划任务创建失败：" + err);
+                }
+                else
+                {
+                    _applying = true;
+                    ChkStartup.IsChecked = false;
+                    _applying = false;
+                    OnNotify("开机启动设置失败");
+                    return;
+                }
+            }
+            else
+            {
+                if (!Autostart.Set(true))
+                {
+                    _applying = true;
+                    ChkStartup.IsChecked = !on;
+                    _applying = false;
+                    OnNotify("开机启动设置失败（注册表写入被拒绝）");
+                    return;
+                }
+                msg = "已设为开机启动（托盘静默启动）";
+            }
+
             _engine.S.StartWithWindows = on;
             _engine.S.Save();
-            OnNotify(on ? "已设为开机启动（托盘静默启动）" : "已取消开机启动");
+            OnNotify(msg);
         }
 
         private void ToggleMini()
@@ -1553,10 +1762,6 @@ namespace EdgePad
             ChkTray.IsChecked = _engine.S.MinimizeToTray;
             ChkStartup.IsChecked = Autostart.IsEnabled();
             _engine.S.StartWithWindows = ChkStartup.IsChecked == true;
-            Pad.BandL = _engine.S.BandL;
-            Pad.BandR = _engine.S.BandR;
-            Pad.BandT = _engine.S.BandT;
-            Pad.BandB = _engine.S.BandB;
             Pad.NumpadPreview = _tab == "numpad" || NumpadMode.On;
             Pad.NumpadMargin = _engine.S.NumpadMargin;
             Pad.NumpadRightAlign = _engine.S.NumpadRightAlign;
@@ -1565,9 +1770,7 @@ namespace EdgePad
             Pad.VideoImmersive = _engine.S.VideoImmersive;
             SyncNumpadHotkey();
             SyncAbsTouchHotkey();
-            Pad.PalmOn = _engine.S.PalmGuard;
-            if (_engine.S.ExtraPalmZones == null) _engine.S.ExtraPalmZones = new List<PalmZoneRect>();
-            Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
+            SyncPadToEditingScope();
             ChkPalm.IsChecked = _engine.S.PalmGuard;
             RebuildPalmZonesUi();
             Pad.BandsChanged -= OnBandsChanged;
@@ -1575,16 +1778,104 @@ namespace EdgePad
             Pad.VideoBandChanged -= OnVideoBandChanged;
             Pad.VideoBandChanged += OnVideoBandChanged;
             Pad.InvalidateVisual();
+            UpdateAdminUi();
             _applying = false;
+        }
+
+        private static List<PalmZoneRect> ClonePalmZones(List<PalmZoneRect> src)
+        {
+            var list = new List<PalmZoneRect>();
+            if (src == null) return list;
+            for (int i = 0; i < src.Count && list.Count < 8; i++)
+            {
+                if (src[i] == null) continue;
+                var c = src[i].Clone();
+                c.Normalize();
+                list.Add(c);
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// 让中间触控板画布显示当前“正在编辑”的作用域：
+        /// 编辑专属方案时展示该方案的四边宽度/防误触（覆盖值，未覆盖则继承通用）；编辑通用方案时直接操作全局设置。
+        /// </summary>
+        private void SyncPadToEditingScope()
+        {
+            if (Pad == null || _engine.S == null) return;
+            var sc = GetEditingScene();
+            var s = _engine.S;
+            if (s.ExtraPalmZones == null) s.ExtraPalmZones = new List<PalmZoneRect>();
+            if (sc != null)
+            {
+                Pad.BandL = sc.BandL ?? s.BandL;
+                Pad.BandR = sc.BandR ?? s.BandR;
+                Pad.BandT = sc.BandT ?? s.BandT;
+                Pad.BandB = sc.BandB ?? s.BandB;
+                Pad.PalmOn = sc.PalmGuard ?? s.PalmGuard;
+                _scenePadZones = ClonePalmZones(sc.PalmZones ?? s.ExtraPalmZones);
+                Pad.ExtraPalmZones = _scenePadZones;
+            }
+            else
+            {
+                Pad.BandL = s.BandL;
+                Pad.BandR = s.BandR;
+                Pad.BandT = s.BandT;
+                Pad.BandB = s.BandB;
+                Pad.PalmOn = s.PalmGuard;
+                _scenePadZones = null;
+                Pad.ExtraPalmZones = s.ExtraPalmZones;
+            }
+            Pad.InvalidateVisual();
+        }
+
+        private void ScheduleSettingsSave()
+        {
+            if (_bandSaveTimer == null) { _engine.S.Save(); return; }
+            _bandSaveTimer.Stop();
+            _bandSaveTimer.Start();
+        }
+
+        /// <summary>为方案初始化边缘宽度/防误触覆盖（从通用方案复制当前值，之后可独立修改）。</summary>
+        private void InitSceneEdgePalmOverrides(SceneProfile sp)
+        {
+            if (sp == null) return;
+            var s = _engine.S;
+            if (!sp.BandL.HasValue) sp.BandL = s.BandL;
+            if (!sp.BandR.HasValue) sp.BandR = s.BandR;
+            if (!sp.BandT.HasValue) sp.BandT = s.BandT;
+            if (!sp.BandB.HasValue) sp.BandB = s.BandB;
+            if (!sp.PalmGuard.HasValue) sp.PalmGuard = s.PalmGuard;
+            if (!sp.PalmBlockPointer.HasValue) sp.PalmBlockPointer = s.PalmBlockPointer;
+            if (sp.PalmZones == null) sp.PalmZones = ClonePalmZones(s.ExtraPalmZones);
+            sp.Normalize();
         }
 
         private void OnBandsChanged()
         {
-            _engine.S.BandL = Pad.BandL;
-            _engine.S.BandR = Pad.BandR;
-            _engine.S.BandT = Pad.BandT;
-            _engine.S.BandB = Pad.BandB;
-            RebuildPalmZonesUi();
+            var sc = GetEditingScene();
+            if (sc != null)
+            {
+                // 编辑专属方案：直接写入该方案覆盖项（画布拖动同时调整四边宽度与防误触区，互不影响通用方案）
+                sc.BandL = Pad.BandL;
+                sc.BandR = Pad.BandR;
+                sc.BandT = Pad.BandT;
+                sc.BandB = Pad.BandB;
+                if (_scenePadZones != null)
+                {
+                    for (int i = 0; i < _scenePadZones.Count; i++) if (_scenePadZones[i] != null) _scenePadZones[i].Normalize();
+                    sc.PalmZones = _scenePadZones;
+                }
+            }
+            else
+            {
+                _engine.S.BandL = Pad.BandL;
+                _engine.S.BandR = Pad.BandR;
+                _engine.S.BandT = Pad.BandT;
+                _engine.S.BandB = Pad.BandB;
+            }
+            ScheduleSettingsSave();
+            if (sc == null) RebuildPalmZonesUi();
         }
 
         private void OnVideoBandChanged()
@@ -1671,8 +1962,7 @@ namespace EdgePad
         {
             if (_applying) return;
             _engine.S.PalmGuard = ChkPalm.IsChecked == true;
-            Pad.PalmOn = _engine.S.PalmGuard;
-            Pad.InvalidateVisual();
+            SyncPadToEditingScope();
             RebuildPalmZonesUi();
             _engine.S.Save();
         }
@@ -1680,24 +1970,41 @@ namespace EdgePad
         private void RebuildPalmZonesUi()
         {
             if (PalmZonesPanel == null) return;
-            PalmZonesPanel.Children.Clear();
-            PalmZonesPanel.Opacity = _engine.S.PalmGuard ? 1.0 : 0.45;
-            PalmZonesPanel.IsEnabled = _engine.S.PalmGuard;
-
             if (_engine.S.ExtraPalmZones == null) _engine.S.ExtraPalmZones = new List<PalmZoneRect>();
-            var zones = _engine.S.ExtraPalmZones;
+            BuildPalmZonesEditor(PalmZonesPanel, _engine.S.ExtraPalmZones, _engine.S.PalmGuard, _engine.S.PalmBlockPointer,
+                v => { _engine.S.PalmBlockPointer = v; _engine.S.Save(); },
+                () =>
+                {
+                    Pad.ExtraPalmZones = _engine.S.ExtraPalmZones;
+                    Pad.InvalidateVisual();
+                    _engine.S.Save();
+                    RebuildPalmZonesUi();
+                });
+        }
+
+        /// <summary>
+        /// 通用防误触区列表编辑器（全局偏好页与方案级卡片共用）：
+        /// 支持快捷添加角落/自定义区、开关单个区、删除；拖拽调整由中间触控板画布完成。
+        /// </summary>
+        private void BuildPalmZonesEditor(StackPanel panel, List<PalmZoneRect> zones, bool guardEnabled, bool blockPointer,
+            Action<bool> setBlockPointer, Action onChanged)
+        {
+            if (panel == null || zones == null) return;
+            panel.Children.Clear();
+            panel.Opacity = guardEnabled ? 1.0 : 0.45;
+            panel.IsEnabled = guardEnabled;
 
             // 细粒度取舍开关：默认全屏蔽（手势 + 系统指针/点击），关闭则仅屏蔽 EdgePad 手势
             // 使用 DockPanel 承载 CheckBox + TextBlock，避免 CheckBox 默认模板给 Content 无限宽度导致不换行截断
             var blockRow = new DockPanel { Margin = new Thickness(0, 2, 0, 8) };
             var chkBlockPtr = new CheckBox
             {
-                IsChecked = _engine.S.PalmBlockPointer,
+                IsChecked = blockPointer,
                 VerticalAlignment = VerticalAlignment.Top,
                 Margin = new Thickness(0, 1, 7, 0)
             };
-            chkBlockPtr.Checked += (s, e) => { _engine.S.PalmBlockPointer = true; _engine.S.Save(); };
-            chkBlockPtr.Unchecked += (s, e) => { _engine.S.PalmBlockPointer = false; _engine.S.Save(); };
+            chkBlockPtr.Checked += (s, e) => setBlockPointer(true);
+            chkBlockPtr.Unchecked += (s, e) => setBlockPointer(false);
             DockPanel.SetDock(chkBlockPtr, Dock.Left);
             blockRow.Children.Add(chkBlockPtr);
 
@@ -1711,7 +2018,7 @@ namespace EdgePad
             };
             lblBlockPtr.MouseLeftButtonUp += (s, e) => chkBlockPtr.IsChecked = !(chkBlockPtr.IsChecked == true);
             blockRow.Children.Add(lblBlockPtr);
-            PalmZonesPanel.Children.Add(blockRow);
+            panel.Children.Add(blockRow);
 
             var addBar = new WrapPanel { Margin = new Thickness(0, 0, 0, zones.Count > 0 ? 6 : 2) };
             Action<string, string, double, double, double, double> addQuickBtn = (label, name, x0, y0, x1, y1) =>
@@ -1731,10 +2038,7 @@ namespace EdgePad
                     var z = new PalmZoneRect { Name = name, X0 = x0, Y0 = y0, X1 = x1, Y1 = y1, Enabled = true };
                     z.Normalize();
                     zones.Add(z);
-                    Pad.ExtraPalmZones = zones;
-                    Pad.InvalidateVisual();
-                    _engine.S.Save();
-                    RebuildPalmZonesUi();
+                    onChanged();
                 };
                 addBar.Children.Add(btn);
             };
@@ -1744,11 +2048,11 @@ namespace EdgePad
             addQuickBtn("+ 左下角", "左下防误触", 0.0, 0.70, 0.24, 1.0);
             addQuickBtn("+ 右下角", "右下防误触", 0.72, 0.62, 1.0, 1.0);
             addQuickBtn("+ 自定义", "自定义防误触", 0.35, 0.0, 0.65, 0.22);
-            PalmZonesPanel.Children.Add(addBar);
+            panel.Children.Add(addBar);
 
             if (zones.Count == 0)
             {
-                PalmZonesPanel.Children.Add(new TextBlock
+                panel.Children.Add(new TextBlock
                 {
                     Text = "当前未添加防误触区，可点击上方按钮按需添加。",
                     Foreground = new SolidColorBrush(Color.FromRgb(0x7D, 0x82, 0x9C)),
@@ -1788,10 +2092,7 @@ namespace EdgePad
                     if (idx >= 0 && idx < zones.Count)
                     {
                         zones.RemoveAt(idx);
-                        Pad.ExtraPalmZones = zones;
-                        Pad.InvalidateVisual();
-                        _engine.S.Save();
-                        RebuildPalmZonesUi();
+                        onChanged();
                     }
                 };
                 DockPanel.SetDock(btnDel, Dock.Right);
@@ -1803,8 +2104,8 @@ namespace EdgePad
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 6, 0)
                 };
-                chk.Checked += (s, e) => { z.Enabled = true; Pad.InvalidateVisual(); _engine.S.Save(); };
-                chk.Unchecked += (s, e) => { z.Enabled = false; Pad.InvalidateVisual(); _engine.S.Save(); };
+                chk.Checked += (s, e) => { z.Enabled = true; onChanged(); };
+                chk.Unchecked += (s, e) => { z.Enabled = false; onChanged(); };
                 DockPanel.SetDock(chk, Dock.Left);
                 dp.Children.Add(chk);
 
@@ -1826,7 +2127,7 @@ namespace EdgePad
                 dp.Children.Add(info);
 
                 rowCard.Child = dp;
-                PalmZonesPanel.Children.Add(rowCard);
+                panel.Children.Add(rowCard);
             }
         }
 
@@ -1857,6 +2158,7 @@ namespace EdgePad
             def.WebDavUser = old.WebDavUser;
             def.WebDavPassword = old.WebDavPassword;
             def.StartWithWindows = old.StartWithWindows;
+            def.RunAsAdministrator = old.RunAsAdministrator;
             def.MinimizeToTray = old.MinimizeToTray;
             def.AutoCheckUpdates = old.AutoCheckUpdates;
             def.LastTab = old.LastTab;
@@ -2008,6 +2310,7 @@ namespace EdgePad
             }
 
             // 在边缘/角落/全板手势列表顶部展示清晰的作用域横幅（明确区分通用方案与自定义方案）
+            SyncPadToEditingScope();
             var editingScene = GetEditingScene();
             BindingsPanel.Children.Add(BuildSceneScopeBanner(editingScene, textBrush, subBrush, dimBrush, accentBrush));
 
@@ -2231,6 +2534,7 @@ namespace EdgePad
                 _editSceneId = null;
             else
                 _editSceneId = _engine.S.SceneProfiles[idx - 1].Id;
+            SyncPadToEditingScope();
             BuildBindings();
         }
 
@@ -2474,6 +2778,196 @@ namespace EdgePad
             SyncScenesPanel.Children.Add(wrapCard);
         }
 
+        /// <summary>方案级「四边缘宽度与防误触区」配置卡片：勾选后从通用方案复制一份覆盖值，可独立修改或恢复继承。</summary>
+        private UIElement BuildSceneEdgePalmCard(SceneProfile sp, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
+        {
+            var s = _engine.S;
+            if (s.ExtraPalmZones == null) s.ExtraPalmZones = new List<PalmZoneRect>();
+            var card = new Border
+            {
+                Background = new SolidColorBrush(Color.FromRgb(0x12, 0x14, 0x20)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(0x27, 0x2B, 0x42)),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 8)
+            };
+            var stack = new StackPanel();
+            stack.Children.Add(new TextBlock
+            {
+                Text = "边缘宽度与防误触（本方案）",
+                Foreground = subBrush,
+                FontSize = 11.5,
+                FontWeight = FontWeights.SemiBold
+            });
+            stack.Children.Add(new TextBlock
+            {
+                Text = "每个方案可单独设置四条边缘触发带宽度与防误触区域；不勾选则完全继承通用方案。",
+                Foreground = dimBrush,
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0)
+            });
+
+            bool has = sp.HasEdgePalmOverride;
+            var chkCustom = new CheckBox
+            {
+                Content = "本方案单独自定义（不勾选 = 继承通用方案）",
+                IsChecked = has,
+                Foreground = textBrush,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 7, 0, 0)
+            };
+            chkCustom.Checked += (s2, e2) =>
+            {
+                InitSceneEdgePalmOverrides(sp);
+                _engine.S.Save();
+                if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal)) SyncPadToEditingScope();
+                RebuildSyncScenesUi();
+                UpdateTrayState();
+            };
+            chkCustom.Unchecked += (s2, e2) =>
+            {
+                sp.ClearEdgePalmOverrides();
+                _engine.S.Save();
+                if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal)) SyncPadToEditingScope();
+                RebuildSyncScenesUi();
+                UpdateTrayState();
+            };
+            stack.Children.Add(chkCustom);
+
+            if (!has)
+            {
+                var zonesInherited = s.ExtraPalmZones;
+                stack.Children.Add(new TextBlock
+                {
+                    Text = "当前继承通用：左 " + Math.Round(s.BandL * 100) + "% · 右 " + Math.Round(s.BandR * 100)
+                         + "% · 顶 " + Math.Round(s.BandT * 100) + "% · 底 " + Math.Round(s.BandB * 100)
+                         + "%　防误触：" + (s.PalmGuard ? ("开启（" + zonesInherited.Count + " 个区）") : "关闭"),
+                    Foreground = accentBrush,
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 5, 0, 0)
+                });
+                card.Child = stack;
+                return card;
+            }
+
+            // 四条边缘宽度滑块
+            string[] bandNames = { "左边缘", "右边缘", "顶边缘", "底边缘" };
+            double?[] bandVals = { sp.BandL, sp.BandR, sp.BandT, sp.BandB };
+            double[] bandSel = { s.BandL, s.BandR, s.BandT, s.BandB };
+            for (int i = 0; i < 4; i++)
+            {
+                int idx = i;
+                var row = new Grid { Margin = new Thickness(0, 6, 0, 0) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42) });
+                row.Children.Add(new TextBlock { Text = bandNames[idx], Foreground = subBrush, FontSize = 11, VerticalAlignment = VerticalAlignment.Center });
+                var valTxt = new TextBlock
+                {
+                    Text = Math.Round((bandVals[idx] ?? bandSel[idx]) * 100) + "%",
+                    Foreground = accentBrush,
+                    FontSize = 11,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var slider = new Slider
+                {
+                    Minimum = 2,
+                    Maximum = 45,
+                    TickFrequency = 1,
+                    IsSnapToTickEnabled = true,
+                    Value = Math.Round((bandVals[idx] ?? bandSel[idx]) * 100),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(6, 0, 6, 0)
+                };
+                slider.ValueChanged += (s2, e2) =>
+                {
+                    double v = Math.Round(e2.NewValue) / 100.0;
+                    switch (idx)
+                    {
+                        case 0: sp.BandL = v; break;
+                        case 1: sp.BandR = v; break;
+                        case 2: sp.BandT = v; break;
+                        default: sp.BandB = v; break;
+                    }
+                    valTxt.Text = Math.Round(e2.NewValue) + "%";
+                    ScheduleSettingsSave();
+                    if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal)) SyncPadToEditingScope();
+                };
+                Grid.SetColumn(slider, 1);
+                row.Children.Add(slider);
+                Grid.SetColumn(valTxt, 2);
+                row.Children.Add(valTxt);
+                stack.Children.Add(row);
+            }
+
+            // 本方案防误触开关
+            var chkGuard = new CheckBox
+            {
+                Content = "启用本方案常驻防误触区",
+                IsChecked = sp.PalmGuard ?? s.PalmGuard,
+                Foreground = textBrush,
+                FontSize = 11.5,
+                Margin = new Thickness(0, 9, 0, 0)
+            };
+            chkGuard.Checked += (s2, e2) =>
+            {
+                sp.PalmGuard = true;
+                _engine.S.Save();
+                if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal)) SyncPadToEditingScope();
+                RebuildSyncScenesUi();
+            };
+            chkGuard.Unchecked += (s2, e2) =>
+            {
+                sp.PalmGuard = false;
+                _engine.S.Save();
+                if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal)) SyncPadToEditingScope();
+                RebuildSyncScenesUi();
+            };
+            stack.Children.Add(chkGuard);
+
+            if (sp.PalmZones == null) sp.PalmZones = ClonePalmZones(s.ExtraPalmZones);
+            var zones = sp.PalmZones;
+            var palmPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+            stack.Children.Add(palmPanel);
+            BuildPalmZonesEditor(palmPanel, zones, sp.PalmGuard ?? s.PalmGuard, sp.PalmBlockPointer ?? s.PalmBlockPointer,
+                v =>
+                {
+                    sp.PalmBlockPointer = v;
+                    _engine.S.Save();
+                },
+                () =>
+                {
+                    sp.PalmZones = zones;
+                    if (string.Equals(_editSceneId, sp.Id, StringComparison.Ordinal)) SyncPadToEditingScope();
+                    _engine.S.Save();
+                    RebuildSyncScenesUi();
+                });
+
+            var btnCanvas = new Button
+            {
+                Content = "在画布中拖拽调整边缘与防误触区 →",
+                Style = (Style)FindResource("GhostButton"),
+                FontSize = 11,
+                Padding = new Thickness(10, 4, 10, 4),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 6, 0, 0),
+                Foreground = accentBrush
+            };
+            btnCanvas.Click += (s2, e2) =>
+            {
+                _editSceneId = sp.Id;
+                SetTab("edge");
+            };
+            stack.Children.Add(btnCanvas);
+
+            card.Child = stack;
+            return card;
+        }
+
         private UIElement BuildSceneRuleCard(SceneProfile sp, Brush textBrush, Brush subBrush, Brush dimBrush, Brush accentBrush)
         {
             var card = new Border
@@ -2603,6 +3097,14 @@ namespace EdgePad
                 VerticalAlignment = VerticalAlignment.Center,
                 ToolTip = "填进程名（如 code, chrome, msedge, excel），逗号分隔；留空表示匹配任意程序"
             };
+            var tbProcHint = new TextBlock
+            {
+                Foreground = dimBrush,
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6)
+            };
+
             Action saveProcs = () =>
             {
                 var list = new List<string>();
@@ -2617,43 +3119,33 @@ namespace EdgePad
                 tbProc.Text = sp.Processes.Count > 0 ? string.Join(", ", sp.Processes) : "";
                 _engine.S.Save();
                 UpdateTrayState();
+                RefreshSceneProcFriendly(sp, tbProcHint);
             };
             tbProc.LostFocus += (s, e) => saveProcs();
             procDock.Children.Add(tbProc);
 
+            Action refreshProcFriendly = () => RefreshSceneProcFriendly(sp, tbProcHint);
+
             btnPick.Click += (s, e) =>
             {
-                var running = ForegroundApp.ListRunningAppProcesses();
-                var ctx = new ContextMenu();
-                if (running.Count == 0)
+                saveProcs();
+                string pickedProc, pickedFriendly;
+                if (!TryPickApplication(out pickedProc, out pickedFriendly)) return;
+                if (sp.Processes == null) sp.Processes = new List<string>();
+                if (!sp.Processes.Exists(x => string.Equals(x, pickedProc, StringComparison.OrdinalIgnoreCase)))
                 {
-                    ctx.Items.Add(new MenuItem { Header = "未检测到其他运行中窗口", IsEnabled = false });
+                    sp.Processes.Add(pickedProc);
+                    sp.Normalize();
+                    tbProc.Text = string.Join(", ", sp.Processes);
+                    _engine.S.Save();
+                    UpdateTrayState();
                 }
-                else
-                {
-                    foreach (var p in running)
-                    {
-                        string procName = p;
-                        var mi = new MenuItem { Header = procName };
-                        mi.Click += (ms, me) =>
-                        {
-                            if (sp.Processes == null) sp.Processes = new List<string>();
-                            if (!sp.Processes.Exists(x => string.Equals(x, procName, StringComparison.OrdinalIgnoreCase)))
-                            {
-                                sp.Processes.Add(procName);
-                                sp.Normalize();
-                                tbProc.Text = string.Join(", ", sp.Processes);
-                                _engine.S.Save();
-                                UpdateTrayState();
-                            }
-                        };
-                        ctx.Items.Add(mi);
-                    }
-                }
-                ctx.PlacementTarget = btnPick;
-                ctx.IsOpen = true;
+                refreshProcFriendly();
+                OnNotify("已拾取程序：" + (string.IsNullOrEmpty(pickedFriendly) ? pickedProc : pickedFriendly + "（" + pickedProc + "）"));
             };
             root.Children.Add(procDock);
+            refreshProcFriendly();
+            root.Children.Add(tbProcHint);
 
             root.Children.Add(new TextBlock
             {
@@ -2687,6 +3179,9 @@ namespace EdgePad
             lblAutoVid.MouseLeftButtonUp += (s, e) => chkAutoVid.IsChecked = !(chkAutoVid.IsChecked == true);
             vidRow.Children.Add(lblAutoVid);
             root.Children.Add(vidRow);
+
+            // 本方案独立的四边缘宽度与防误触区配置（支持继承通用 / 自定义覆盖）
+            root.Children.Add(BuildSceneEdgePalmCard(sp, textBrush, subBrush, dimBrush, accentBrush));
 
             // 底部操作按钮：编辑手势、锁定/自动、复制、删除
             var btnRow = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
@@ -3120,7 +3615,21 @@ namespace EdgePad
                     VerticalAlignment = VerticalAlignment.Center,
                     ToolTip = "填进程名（如 potplayermini64, chrome, msedge, vlc），逗号分隔；留空表示任意全屏窗口"
                 };
-                tbAvProc.LostFocus += (s, e) =>
+                var tbAvProcHint = new TextBlock
+                {
+                    Foreground = dimBrush,
+                    FontSize = 10.5,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 5)
+                };
+                Action refreshAvHint = () =>
+                {
+                    var procs = _engine.S.VideoAutoProcesses;
+                    tbAvProcHint.Text = (procs == null || procs.Count == 0)
+                        ? "未指定程序（任意全屏窗口生效）；点击「+ 拾取程序」后鼠标变为十字准星，单击目标窗口即可"
+                        : "已选：" + string.Join("、", procs.ConvertAll(x => ForegroundApp.GetAppDisplayLabel(x)));
+                };
+                Action saveAvProcs = () =>
                 {
                     var list = new List<string>();
                     var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -3132,40 +3641,29 @@ namespace EdgePad
                     _engine.S.VideoAutoProcesses = list;
                     tbAvProc.Text = list.Count > 0 ? string.Join(", ", list) : "";
                     _engine.S.Save();
+                    refreshAvHint();
                 };
+                tbAvProc.LostFocus += (s, e) => saveAvProcs();
                 avProcRow.Children.Add(tbAvProc);
 
                 btnAvPick.Click += (s, e) =>
                 {
-                    var running = ForegroundApp.ListRunningAppProcesses();
-                    var ctx = new ContextMenu();
-                    if (running.Count == 0)
+                    saveAvProcs();
+                    string pickedProc, pickedFriendly;
+                    if (!TryPickApplication(out pickedProc, out pickedFriendly)) return;
+                    if (_engine.S.VideoAutoProcesses == null) _engine.S.VideoAutoProcesses = new List<string>();
+                    if (!_engine.S.VideoAutoProcesses.Exists(x => string.Equals(x, pickedProc, StringComparison.OrdinalIgnoreCase)))
                     {
-                        ctx.Items.Add(new MenuItem { Header = "未检测到其他运行中窗口", IsEnabled = false });
+                        _engine.S.VideoAutoProcesses.Add(pickedProc);
+                        tbAvProc.Text = string.Join(", ", _engine.S.VideoAutoProcesses);
+                        _engine.S.Save();
                     }
-                    else
-                    {
-                        foreach (var p in running)
-                        {
-                            string procName = p;
-                            var mi = new MenuItem { Header = procName };
-                            mi.Click += (ms, me) =>
-                            {
-                                if (_engine.S.VideoAutoProcesses == null) _engine.S.VideoAutoProcesses = new List<string>();
-                                if (!_engine.S.VideoAutoProcesses.Exists(x => string.Equals(x, procName, StringComparison.OrdinalIgnoreCase)))
-                                {
-                                    _engine.S.VideoAutoProcesses.Add(procName);
-                                    tbAvProc.Text = string.Join(", ", _engine.S.VideoAutoProcesses);
-                                    _engine.S.Save();
-                                }
-                            };
-                            ctx.Items.Add(mi);
-                        }
-                    }
-                    ctx.PlacementTarget = btnAvPick;
-                    ctx.IsOpen = true;
+                    refreshAvHint();
+                    OnNotify("已拾取程序：" + (string.IsNullOrEmpty(pickedFriendly) ? pickedProc : pickedFriendly + "（" + pickedProc + "）"));
                 };
                 autoVidStack.Children.Add(avProcRow);
+                refreshAvHint();
+                autoVidStack.Children.Add(tbAvProcHint);
 
                 autoVidStack.Children.Add(new TextBlock
                 {

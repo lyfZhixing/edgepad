@@ -136,6 +136,145 @@ namespace EdgePad
             return st;
         }
 
+        /// <summary>进程友好名称缓存（proc → 文件说明/产品名），用于拾取器与选中标签展示。</summary>
+        private static readonly Dictionary<string, string> FriendlyNameCache = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object FriendlyGate = new object();
+
+        /// <summary>读取进程主模块版本信息中的友好名称（如 微信 / Microsoft Edge / Visual Studio Code），失败回退进程名。</summary>
+        private static string ResolveFriendlyName(Process p)
+        {
+            string fallback = "";
+            try { fallback = p.ProcessName ?? ""; } catch { }
+            try
+            {
+                string path = null;
+                try { path = p.MainModule != null ? p.MainModule.FileName : null; } catch { }
+                if (!string.IsNullOrEmpty(path) && System.IO.File.Exists(path))
+                {
+                    var vi = FileVersionInfo.GetVersionInfo(path);
+                    string fd = (vi.FileDescription ?? "").Trim();
+                    string prod = (vi.ProductName ?? "").Trim();
+                    if (fd.Length > 0) return fd;
+                    if (prod.Length > 0) return prod;
+                }
+            }
+            catch { }
+            return string.IsNullOrEmpty(fallback) ? "" : NormalizeProc(fallback);
+        }
+
+        /// <summary>记录某进程的友好名称（拾取时顺手缓存，后续离线展示也能显示中文名）。</summary>
+        public static void RememberFriendlyName(string proc, string friendly)
+        {
+            string key = NormalizeProc(proc);
+            if (string.IsNullOrEmpty(key) || string.IsNullOrWhiteSpace(friendly)) return;
+            lock (FriendlyGate) FriendlyNameCache[key] = friendly.Trim();
+        }
+
+        /// <summary>获取进程友好名称；未缓存时尝试在当前运行进程中查找并解析文件说明，最终回退进程名。</summary>
+        public static string GetFriendlyName(string proc)
+        {
+            string key = NormalizeProc(proc);
+            if (string.IsNullOrEmpty(key)) return "";
+            lock (FriendlyGate)
+            {
+                string cached;
+                if (FriendlyNameCache.TryGetValue(key, out cached) && !string.IsNullOrEmpty(cached)) return cached;
+            }
+            string friendly = "";
+            try
+            {
+                foreach (var p in Process.GetProcessesByName(key))
+                {
+                    try
+                    {
+                        friendly = ResolveFriendlyName(p);
+                        if (!string.IsNullOrEmpty(friendly) && !string.Equals(friendly, key, StringComparison.OrdinalIgnoreCase)) break;
+                    }
+                    catch { }
+                    finally { try { p.Dispose(); } catch { } }
+                }
+            }
+            catch { }
+            if (string.IsNullOrEmpty(friendly)) friendly = key;
+            lock (FriendlyGate) FriendlyNameCache[key] = friendly;
+            return friendly;
+        }
+
+        /// <summary>格式化程序展示名：中文/友好名 + 进程名，如「微信（wechat）」；无友好名时仅显示进程名。</summary>
+        public static string GetAppDisplayLabel(string proc)
+        {
+            string key = NormalizeProc(proc);
+            if (string.IsNullOrEmpty(key)) return "";
+            string friendly = GetFriendlyName(key);
+            if (string.IsNullOrEmpty(friendly) || string.Equals(friendly, key, StringComparison.OrdinalIgnoreCase))
+                return key;
+            return friendly + "（" + key + "）";
+        }
+
+        /// <summary>
+        /// 按屏幕物理坐标获取其下方真实顶层窗口（跳过本进程窗口、不可见/最小化/工具窗口与桌面外壳），
+        /// 用于全屏拾取遮罩在自身覆盖屏幕时仍能准确识别鼠标所指的目标程序。
+        /// </summary>
+        public static bool TryDescribeWindowAtPoint(int screenX, int screenY, out string proc, out string friendly, out string title)
+        {
+            proc = ""; friendly = ""; title = "";
+            IntPtr found = IntPtr.Zero;
+            string foundProc = "", foundFriendly = "", foundTitle = "";
+            try
+            {
+                Native.EnumWindows((h, lp) =>
+                {
+                    if (h == IntPtr.Zero || !Native.IsWindowVisible(h) || Native.IsIconic(h)) return true;
+                    uint pid;
+                    Native.GetWindowThreadProcessId(h, out pid);
+                    if (pid == 0 || pid == (uint)SelfPid) return true;
+
+                    int ex = Native.GetWindowLong(h, GWL_EXSTYLE);
+                    if ((ex & 0x00000080) != 0) return true; // WS_EX_TOOLWINDOW
+                    if ((ex & 0x08000000) != 0) return true; // WS_EX_NOACTIVATE 悬浮提示类窗口
+
+                    int cloaked = 0;
+                    try { if (Native.DwmGetWindowAttribute(h, 14, out cloaked, sizeof(int)) == 0 && cloaked != 0) return true; }
+                    catch { }
+
+                    Native.RECT r;
+                    if (!Native.GetWindowRect(h, out r)) return true;
+                    if (screenX < r.Left || screenX >= r.Right || screenY < r.Top || screenY >= r.Bottom) return true;
+
+                    var cls = new StringBuilder(128);
+                    Native.GetClassNameW(h, cls, cls.Capacity);
+                    string clsName = cls.ToString();
+                    if (clsName == "Progman" || clsName == "WorkerW" || clsName == "Shell_TrayWnd"
+                        || clsName == "Shell_SecondaryTrayWnd" || clsName == "EdgeUiInputTopWndClass")
+                        return true;
+
+                    string raw = "";
+                    try
+                    {
+                        using (var p = Process.GetProcessById((int)pid))
+                        {
+                            raw = NormalizeProc(p.ProcessName);
+                            foundFriendly = ResolveFriendlyName(p);
+                        }
+                    }
+                    catch { }
+                    if (string.IsNullOrEmpty(raw)) return true;
+
+                    found = h;
+                    foundProc = raw;
+                    foundTitle = ReadWindowText(h);
+                    return false; // 找到 z 序最靠前的目标窗口
+                }, IntPtr.Zero);
+            }
+            catch { }
+            if (found == IntPtr.Zero || string.IsNullOrEmpty(foundProc)) return false;
+            proc = foundProc;
+            friendly = string.IsNullOrEmpty(foundFriendly) ? GetFriendlyName(foundProc) : foundFriendly;
+            title = foundTitle ?? "";
+            RememberFriendlyName(proc, friendly);
+            return true;
+        }
+
         /// <summary>枚举当前正在运行的有主窗口进程名（已去重排序，排除 EdgePad 自身），用于方案程序拾取器。</summary>
         public static List<string> ListRunningAppProcesses()
         {
@@ -332,43 +471,82 @@ namespace EdgePad
             return v;
         }
 
+        /// <summary>当前前台窗口在水平方向上的贴边状态（纯函数判定，便于自检）。</summary>
+        internal enum SnapHalfSide { None = 0, Left = 1, Right = 2 }
+
         /// <summary>
-        /// 幂等将当前前台窗口贴到当前显示器左半屏或右半屏：
-        /// 避免 Windows 原生 Win+Left / Win+Right 的循环切换导致已贴左窗口再左滑被甩到右半屏。
+        /// 判断窗口是否已经贴在某侧半屏：要求可见边界与当前显示器工作区左右半屏吻合（容差 6px）。
+        /// 最大化 / 全屏不视为半屏贴边，交给系统原生 Win+方向键处理。
         /// </summary>
-        public static bool SnapForegroundHalf(bool left)
+        internal static SnapHalfSide ClassifySnapHalf(
+            Native.RECT work, Native.RECT frame, bool hasFrame, bool isZoomed, bool isFullscreen)
         {
+            if (!hasFrame || isZoomed || isFullscreen) return SnapHalfSide.None;
+            int workW = Math.Max(1, work.Right - work.Left);
+            if (frame.Right - frame.Left < workW / 3) return SnapHalfSide.None; // 明显窄于半屏的普通窗口
+            const int tol = 6;
+            bool topBottomOk = Math.Abs(frame.Top - work.Top) <= tol
+                && Math.Abs(frame.Bottom - work.Bottom) <= tol;
+            if (!topBottomOk) return SnapHalfSide.None;
+
+            int mid = work.Left + workW / 2;
+            bool leftOk = Math.Abs(frame.Left - work.Left) <= tol
+                && Math.Abs(frame.Right - mid) <= tol;
+            if (leftOk) return SnapHalfSide.Left;
+
+            bool rightOk = Math.Abs(frame.Left - mid) <= tol
+                && Math.Abs(frame.Right - work.Right) <= tol;
+            if (rightOk) return SnapHalfSide.Right;
+            return SnapHalfSide.None;
+        }
+
+        /// <summary>
+        /// 窗口贴左 / 贴右半屏请求：
+        /// 恢复系统原生 Win+Left / Win+Right 注入 —— 动画、两步切换（先还原成窗口化，再贴另一侧）全部由 Windows 自身处理，
+        /// 且只是把按键异步投递到注入线程，不在 UI 线程同步等待其他进程窗口（解决 Edge 多标签时连续贴边卡顿数秒）。
+        /// 仅对“已经贴在同侧半屏”的重复请求做幂等拦截，避免 Win11 循环贴边把已贴左窗口甩到右半屏（Excel 跳反修复保留）。
+        /// </summary>
+        public static bool RequestSnapHalf(bool left)
+        {
+            string chord = left ? "Win+Left" : "Win+Right";
             try
             {
                 IntPtr hwnd = Native.GetForegroundWindow();
-                if (hwnd == IntPtr.Zero) return false;
-                IntPtr root = Native.GetAncestor(hwnd, 2); // GA_ROOT
-                if (root != IntPtr.Zero) hwnd = root;
+                if (hwnd != IntPtr.Zero)
+                {
+                    IntPtr root = Native.GetAncestor(hwnd, 2); // GA_ROOT
+                    if (root != IntPtr.Zero) hwnd = root;
 
-                var cls = new StringBuilder(128);
-                Native.GetClassNameW(hwnd, cls, cls.Capacity);
-                if (SystemWindowTarget.IsSystemWindowClass(cls.ToString())) return false;
-
-                if (Native.IsZoomed(hwnd))
-                    Native.ShowWindow(hwnd, 9); // SW_RESTORE
-
-                IntPtr mon = Native.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                if (mon == IntPtr.Zero) return false;
-                var mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
-                if (!Native.GetMonitorInfoW(mon, ref mi)) return false;
-
-                Native.RECT winRect = new Native.RECT();
-                Native.RECT extFrame = new Native.RECT();
-                bool hasWin = Native.GetWindowRect(hwnd, out winRect);
-                bool hasExt = hasWin
-                    && Native.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out extFrame, Marshal.SizeOf(typeof(Native.RECT))) == 0;
-
-                var dst = ComputeSnapHalfRect(mi.rcWork, winRect, extFrame, hasExt, left);
-                return Native.SetWindowPos(hwnd, IntPtr.Zero, dst.Left, dst.Top,
-                    Math.Max(1, dst.Right - dst.Left), Math.Max(1, dst.Bottom - dst.Top),
-                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    var cls = new StringBuilder(128);
+                    Native.GetClassNameW(hwnd, cls, cls.Capacity);
+                    if (!SystemWindowTarget.IsSystemWindowClass(cls.ToString()))
+                    {
+                        bool zoomed = Native.IsZoomed(hwnd);
+                        IntPtr mon = Native.MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                        Native.MONITORINFO mi = new Native.MONITORINFO { cbSize = Marshal.SizeOf(typeof(Native.MONITORINFO)) };
+                        if (mon != IntPtr.Zero && Native.GetMonitorInfoW(mon, ref mi))
+                        {
+                            Native.RECT winRect = new Native.RECT();
+                            Native.RECT extFrame = new Native.RECT();
+                            bool hasWin = Native.GetWindowRect(hwnd, out winRect);
+                            bool hasExt = false;
+                            if (hasWin)
+                                hasExt = Native.DwmGetWindowAttribute(
+                                    hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out extFrame, Marshal.SizeOf(typeof(Native.RECT))) == 0;
+                            Native.RECT frame = hasExt ? extFrame : winRect;
+                            bool hasFrame = hasWin || hasExt;
+                            bool fullscreen = !hasFrame ? false
+                                : frame.Left <= mi.rcMonitor.Left + 2 && frame.Top <= mi.rcMonitor.Top + 2
+                                  && frame.Right >= mi.rcMonitor.Right - 2 && frame.Bottom >= mi.rcMonitor.Bottom - 2;
+                            var side = ClassifySnapHalf(mi.rcWork, frame, hasFrame, zoomed, fullscreen);
+                            if ((left && side == SnapHalfSide.Left) || (!left && side == SnapHalfSide.Right))
+                                return true; // 已贴在该侧半屏：吞掉重复请求，保持原状不跳反
+                        }
+                    }
+                }
             }
-            catch { return false; }
+            catch { }
+            return KeySender.SendChord(chord);
         }
 
         /// <summary>直接最大化当前前台窗口（即使窗口当前处于左/右半屏贴边状态也会真正最大化，不会变成 1/4 屏）。</summary>

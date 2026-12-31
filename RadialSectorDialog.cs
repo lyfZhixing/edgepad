@@ -81,8 +81,11 @@ namespace EdgePad
 
             Title = "编辑圆盘扇区 · " + profileName + " · " + dirName;
             Width = 540;
-            MaxHeight = 680;
-            SizeToContent = SizeToContent.Height;
+            // 固定窗口高度（不再随扇区二级子项数量跳动），内容超出时由内部 ScrollViewer 滚动
+            Height = 640;
+            MinHeight = 640;
+            MaxHeight = 640;
+            SizeToContent = SizeToContent.Manual;
             ResizeMode = ResizeMode.NoResize;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
             Background = BgDark;

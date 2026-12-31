@@ -291,6 +291,7 @@ namespace EdgePad
         public bool ClickSound { get; set; } = true;           // 触摸板点按的「哒」声（物理鼠标不响）
         public int SoundVolume { get; set; } = 60;             // 声音反馈音量 0~100
         public bool StartWithWindows { get; set; } = true;      // 开机自启（默认开启，写 HKCU Run，带 --tray 静默启动；用户可随时关闭）
+        public bool RunAsAdministrator { get; set; }            // 管理员模式记忆：开启后登录时通过最高权限计划任务静默以管理员启动
         public bool MinimizeToTray { get; set; } = true;        // 最小化 / 关窗时收进托盘
         public bool AutoCheckUpdates { get; set; } = true;      // 启动后自动去 GitHub 查新版本
         public int Schema { get; set; }                         // 配置版本，用来做一次性迁移（0 = 老配置）

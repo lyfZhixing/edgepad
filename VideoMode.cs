@@ -58,6 +58,8 @@ namespace EdgePad
         public static Func<string> ForegroundProcessResolver;
         /// <summary>可注入的前台窗口标题获取器（测试用，默认读 GetWindowTextW）。</summary>
         public static Func<string> ForegroundTitleResolver;
+        /// <summary>可注入的前台窗口全屏状态判定器（测试用，默认读真实前台窗口几何状态）。</summary>
+        public static Func<bool> ForegroundFullscreenResolver;
 
         private static volatile GlobalSystemMediaTransportControlsSessionManager _manager;
         private static volatile GlobalSystemMediaTransportControlsSession _scrubSession;
@@ -519,7 +521,9 @@ namespace EdgePad
 
                 case "TR":
                     EmitAction("video.exit", "TR.tap2");
-                    Post("视频模式", "已退出视频模式", -1);
+                    // 退出视频模式时同步退出播放器/浏览器的全屏，避免只剩触控板退回通用模式而画面仍卡在全屏
+                    bool exitedFullscreen = ExitFullscreenIfNeeded(preset, dryRun);
+                    Post("视频模式", exitedFullscreen ? "已退出视频模式并退出全屏" : "已退出视频模式", -1);
                     Set(false);
                     return true;
 
@@ -929,6 +933,48 @@ namespace EdgePad
                 Post("全屏切换", "腾讯视频 · F（需先点击视频区聚焦）", -1);
             else
                 Post("全屏切换", PlayerLabel(kind, site) + " · " + chord, -1);
+        }
+
+        /// <summary>当前前台窗口是否处于全屏（最大化不算），供视频模式退出时判断是否需要退出播放器全屏。</summary>
+        public static bool IsForegroundFullscreen()
+        {
+            if (ForegroundFullscreenResolver != null)
+            {
+                try { return ForegroundFullscreenResolver(); }
+                catch { return false; }
+            }
+            try { return ForegroundApp.GetForegroundWindowState().IsFullscreen; }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// 退出视频模式时同步退出播放器/浏览器全屏：
+        /// 浏览器与通用播放器优先发送 Esc（HTML5 全屏/多数播放器通用），PotPlayer 用 Enter、系统播放器用 F11、VLC/mpv 用 F。
+        /// 返回 true 表示前台窗口确实处于全屏并已提交退出全屏按键。
+        /// </summary>
+        public static bool ExitFullscreenIfNeeded(string preset = "auto", bool dryRun = false)
+        {
+            if (!IsForegroundFullscreen()) return false;
+            var kind = DetectPlayer(preset);
+            var site = DetectWebSite(kind);
+            string chord;
+            if (kind == VideoPlayerKind.Browser || kind == VideoPlayerKind.GlobalSpeed || kind == VideoPlayerKind.Generic)
+                chord = "Esc";
+            else if (kind == VideoPlayerKind.PotPlayer)
+                chord = "Enter";
+            else if (kind == VideoPlayerKind.SystemPlayer)
+                chord = "F11";
+            else
+                chord = "F";
+
+            EmitAction("video.exitfullscreen", chord);
+            if (!dryRun)
+            {
+                if (chord == "F") KeySender.SendChordBypassIme(chord);
+                else KeySender.SendChord(chord);
+            }
+            Post("退出全屏", PlayerLabel(kind, site) + " · " + chord, -1);
+            return true;
         }
 
         public static void ToggleNightBrightness(int nightPercent, bool dryRun = false)

@@ -162,7 +162,8 @@ namespace EdgePad
 
                 var lp = Polar(cx, cy, (rHub + rInner) * 0.52, centerDeg);
                 Brush tb = isSel ? TextWhite : (inh ? TextInherited : TextNormal);
-                DrawCenteredText(dc, label, lp.X, lp.Y - (inh ? 6 : 0), 12.5, isSel ? FontSemi : FontNorm, tb, dpi);
+                // 所有扇区主标签统一在同一水平中线；继承态仅在下方追加小字，不再把主标签上移造成高低不一
+                DrawCenteredText(dc, label, lp.X, lp.Y - (inh ? 5 : 0), 12.5, isSel ? FontSemi : FontNorm, tb, dpi);
                 if (inh)
                     DrawCenteredText(dc, "继承", lp.X, lp.Y + 9, 9.5, FontNorm, TextDim, dpi);
             }
