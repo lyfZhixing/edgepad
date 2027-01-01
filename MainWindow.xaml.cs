@@ -70,6 +70,16 @@ namespace EdgePad
         private bool _numpadHotkeyRegistered;
         private bool _absTouchHotkeyRegistered;
         private IntPtr _mainHwnd;
+        // 主窗口挪动/缩放后的整窗重绘自愈（清掉快速移动/缩放可能残留的旧帧叠影）
+        private DispatcherTimer _winHealTimer;
+        private long _winHealLastTs;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+        private const uint SWP_NOSENDCHANGING = 0x0400;
+        private const int WM_MOVE = 0x0003;
+        private const int WM_SIZE = 0x0005;
+        private const int WM_WINDOWPOSCHANGED = 0x0047;
 
         private readonly Action<List<Contact>, int, int, int> _onTouchpadFrame;
         private bool _exiting;
@@ -360,6 +370,8 @@ namespace EdgePad
             _mainHwnd = helper.Handle;
             _hwnd = HwndSource.FromHwnd(helper.Handle);
             if (_hwnd != null) _hwnd.AddHook(WndProc);
+            // 自己的窗口（主界面等）被三指/五指拖动或缩放时走界面线程直接移动，避免后台线程挪 WPF 窗口造成叠影
+            SystemWindowTarget.OwnWindowPlace = PlaceOwnWindow;
             SyncNumpadHotkey();
             SyncAbsTouchHotkey();
             SyncCopilotGuard();
@@ -472,8 +484,85 @@ namespace EdgePad
             else Toast.Show("亮度调节不可用", "当前显示器未开启 DDC/CI 或不支持软件调光");
         }
 
+        /// <summary>
+        /// EdgePad 自己的窗口被手势拖动/缩放时的放置实现（由 SystemWindowTarget 在界面线程调用）。
+        /// WPF 挪自己的窗口要在界面线程做：WM_WINDOWPOSCHANGING/CHANGED 里禁用-启用渲染目标的握手由界面线程串行处理，
+        /// 后台线程跨线程 SetWindowPos 与它竞态会让窗口画面残留旧帧（整窗叠影）。返回 true 表示已接管。
+        /// </summary>
+        private bool PlaceOwnWindow(IntPtr hwnd, int x, int y, int w, int h, bool moveOnly, bool restoreZoomed)
+        {
+            if (hwnd == IntPtr.Zero || _mainHwnd == IntPtr.Zero) return false;
+            if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return false;
+            if (!Dispatcher.CheckAccess())
+            {
+                // 极少见的非界面线程调用（如“假最大化还原”的后台定时器）：投回界面线程异步落地
+                try
+                {
+                    Dispatcher.BeginInvoke(DispatcherPriority.Send,
+                        new Action(() => PlaceOwnWindow(hwnd, x, y, w, h, moveOnly, restoreZoomed)));
+                    return true;
+                }
+                catch { return false; }
+            }
+            if (!Native.IsWindow(hwnd)) return false;
+            if (restoreZoomed && Native.IsZoomed(hwnd)) Native.ShowWindow(hwnd, 9);   // SW_RESTORE
+            // SWP_NOSENDCHANGING：跳过 WPF 在 WM_WINDOWPOSCHANGING 里“先停渲染目标、再在 CHANGED 里恢复”的握手，
+            // 拖动时几百帧/秒连续移动不再反复停启渲染线程，也就不会出现旧帧残影（整窗叠影）
+            uint flags = (moveOnly ? SWP_NOSIZE : 0) | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING;
+            Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, moveOnly ? 0 : w, moveOnly ? 0 : h, flags);
+            // 界面线程刚挪完，补一次兜底重绘安排
+            ScheduleMainWindowHeal();
+            return true;
+        }
+
+        /// <summary>
+        /// 主窗口位置/尺寸变化后安排整窗重绘：连续移动时每 WindowSurfaceHealPolicy.HealEveryMs 至少补一次，
+        /// 停下后再等 SettleMs 做最后一轮兜底，清掉旧帧残影（用户看到的“设置窗口叠影”）。
+        /// </summary>
+        private void ScheduleMainWindowHeal()
+        {
+            if (_mainHwnd == IntPtr.Zero || Dispatcher.HasShutdownStarted) return;
+            if (!Dispatcher.CheckAccess())
+            {
+                try { Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(ScheduleMainWindowHeal)); }
+                catch { }
+                return;
+            }
+            long now = Environment.TickCount64;
+            if (WindowSurfaceHealPolicy.HealNow(now, _winHealLastTs)) HealMainWindowSurface();
+            if (_winHealTimer == null)
+            {
+                _winHealTimer = new DispatcherTimer(DispatcherPriority.Background)
+                {
+                    Interval = TimeSpan.FromMilliseconds(WindowSurfaceHealPolicy.SettleMs)
+                };
+                _winHealTimer.Tick += (s, e) => { _winHealTimer.Stop(); HealMainWindowSurface(); };
+            }
+            _winHealTimer.Stop();
+            _winHealTimer.Start();
+        }
+
+        /// <summary>让 WPF 把整个客户区重画一遍（按当前视觉树重绘，覆盖可能残留的旧帧像素）。</summary>
+        private void HealMainWindowSurface()
+        {
+            if (_mainHwnd == IntPtr.Zero || !Native.IsWindow(_mainHwnd) || !Native.IsWindowVisible(_mainHwnd)) return;
+            _winHealLastTs = Environment.TickCount64;
+            try
+            {
+                Native.RedrawWindow(_mainHwnd, IntPtr.Zero, IntPtr.Zero,
+                    Native.RDW_INVALIDATE | Native.RDW_ALLCHILDREN);
+            }
+            catch { }
+        }
+
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
+            if (msg == WM_MOVE || msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED)
+            {
+                // 窗口被挪动/缩放（含手势拖动、最大化还原、手动拖边框）后，稍后整窗重绘一次做兜底
+                ScheduleMainWindowHeal();
+            }
+
             if (msg == UiPing.WM_PING)
             {
                 UiPing.OnPingHandled();
@@ -1302,6 +1391,7 @@ namespace EdgePad
             Show();
             WindowState = WindowState.Normal;
             Activate();
+            ScheduleMainWindowHeal();
         }
 
         internal void CaptureTabPng(string tab, string outPath)

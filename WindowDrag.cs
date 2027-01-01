@@ -649,6 +649,24 @@ namespace EdgePad
     }
 
     /// <summary>
+    /// 主窗口挪动/缩放后“整窗重绘”自愈的节拍（纯函数，便于自检）。
+    /// 连续移动时至少每隔 HealEveryMs 补一次重绘，停下后再等 SettleMs 做最后一轮兜底：
+    /// WPF 只按脏区重画，快速拖动/缩放极端时可能留下旧帧残影（用户看到的“整窗叠影”）。
+    /// </summary>
+    public static class WindowSurfaceHealPolicy
+    {
+        public const int SettleMs = 90;
+        public const int HealEveryMs = 250;
+
+        /// <summary>距上次整窗重绘已达间隔（或还没重绘过）→ true：立刻补一次。</summary>
+        public static bool HealNow(long nowMs, long lastHealMs)
+        {
+            if (lastHealMs == 0) return true;
+            return nowMs - lastHealMs >= HealEveryMs;
+        }
+    }
+
+    /// <summary>
     /// 「最大化⇄最小化」的状态判定（纯函数，便于自检）。
     /// 不能只看 IsZoomed：最大化窗口被还原后如果面积仍接近铺满、或窗口用了自绘最大化/无边框全屏，
     /// IsZoomed 都是 false，按旧逻辑会把“看起来最大化的窗口”直接最小化，用户看到的就是
@@ -762,6 +780,23 @@ namespace EdgePad
         private long _maxCmdTs;
         private const double CycleRepeatGuardMs = 500;
         private const double MaximizePendingMs = 1500;
+
+        /// <summary>
+        /// EdgePad 自己的窗口（同进程）被拖动/缩放时的同步放置入口，由界面线程注册（见 MainWindow.PlaceOwnWindow）。
+        /// WPF 的窗口位置切换（WM_WINDOWPOSCHANGING/CHANGED 里禁用-启用渲染目标的握手）发生在界面线程，
+        /// 从后台放置线程跨线程挪自己的窗口会和它竞态，偶发整窗叠影/残影；自己的窗口改在界面线程直接 SetWindowPos。
+        /// 返回 true 表示已接管；未注册（null）或返回 false 时仍走后台放置队列。
+        /// </summary>
+        public static Func<IntPtr, int, int, int, int, bool, bool, bool> OwnWindowPlace;
+
+        /// <summary>窗口是否属于当前进程（EdgePad 自己创建的窗口）。</summary>
+        public static bool IsOwnProcessWindow(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            uint pid;
+            if (Native.GetWindowThreadProcessId(hwnd, out pid) == 0) return false;
+            return pid == (uint)Environment.ProcessId;
+        }
 
         public int ScreenWidth { get { return Native.GetSystemMetrics(0); } }
         public int ScreenHeight { get { return Native.GetSystemMetrics(1); } }
@@ -1030,6 +1065,12 @@ namespace EdgePad
         /// </summary>
         private void EnqueuePlacement(IntPtr hwnd, int x, int y, int w, int h, bool moveOnly, bool restoreZoomed)
         {
+            // 自己的窗口（例如本设置主窗口）：交给界面线程直接落地，避免后台线程跨线程挪 WPF 窗口造成整窗叠影
+            var own = OwnWindowPlace;
+            if (own != null && IsOwnProcessWindow(hwnd)
+                && own(hwnd, x, y, w, h, moveOnly, restoreZoomed))
+                return;
+
             lock (_placeGate)
             {
                 _placeHwnd = hwnd;

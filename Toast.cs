@@ -199,7 +199,16 @@ namespace EdgePad
     public sealed class VideoBadge : Window
     {
         private readonly TextBlock _label;
-        private static VideoBadge _instance;
+        private readonly FrameworkElement _muteIcon;
+        private static volatile VideoBadge _instance;
+        private static volatile bool _muted;
+        private static System.Threading.Timer _muteWatch;
+        private static int _muteBusy;
+        private const int MutePollMs = 500;
+
+        // 静音图标矢量路径（16×16 视口）：喇叭 + 斜叉
+        internal const string MuteSpeakerData = "M2,6 L5,6 L9,2.6 L9,13.4 L5,10 L2,10 Z";
+        internal const string MuteCrossData = "M10.8,5.9 L14.4,9.5 M14.4,5.9 L10.8,9.5";
 
         private VideoBadge(bool immersive)
         {
@@ -232,6 +241,10 @@ namespace EdgePad
                 VerticalAlignment = VerticalAlignment.Center
             };
             row.Children.Add(_label);
+
+            // 系统静音时在文字右侧显示静音图标（喇叭 + 斜叉，矢量绘制，不依赖图标字体）
+            _muteIcon = BuildMuteIcon(_muted);
+            row.Children.Add(_muteIcon);
 
             Content = new Border
             {
@@ -270,6 +283,96 @@ namespace EdgePad
             PositionTopRight();
         }
 
+        private static FrameworkElement BuildMuteIcon(bool muted)
+        {
+            var fg = new SolidColorBrush(Color.FromRgb(0xE2, 0xE8, 0xF0));
+            var canvas = new Canvas { Width = 16, Height = 16 };
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Fill = fg,
+                Data = Geometry.Parse(MuteSpeakerData)
+            });
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Stroke = fg,
+                StrokeThickness = 1.5,
+                StrokeStartLineCap = PenLineCap.Round,
+                StrokeEndLineCap = PenLineCap.Round,
+                Data = Geometry.Parse(MuteCrossData)
+            });
+            return new Viewbox
+            {
+                Width = 12,
+                Height = 12,
+                Child = canvas,
+                Stretch = Stretch.Uniform,
+                Visibility = muted ? Visibility.Visible : Visibility.Collapsed,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(5, 0, 0, 0)
+            };
+        }
+
+        private void UpdateMute(bool muted)
+        {
+            if (_muteIcon == null) return;
+            var vis = muted ? Visibility.Visible : Visibility.Collapsed;
+            if (_muteIcon.Visibility == vis) return;
+            _muteIcon.Visibility = vis;
+            UpdateLayout();
+            PositionTopRight();
+        }
+
+        private static bool ReadMute()
+        {
+            try { bool m; return Audio.TryGetMute(out m) && m; }
+            catch { return false; }
+        }
+
+        // 系统静音可能由静音键、托盘音量、其它程序或视频模式双击右边缘改变，角标显示期间后台每 500ms 核对一次
+        private static void StartMuteWatch()
+        {
+            try
+            {
+                if (_muteWatch == null)
+                    _muteWatch = new System.Threading.Timer(_ => PollMute(), null, 0, MutePollMs);
+                else
+                    _muteWatch.Change(0, MutePollMs);
+            }
+            catch { }
+        }
+
+        private static void StopMuteWatch()
+        {
+            try
+            {
+                if (_muteWatch != null)
+                    _muteWatch.Change(System.Threading.Timeout.Infinite, System.Threading.Timeout.Infinite);
+            }
+            catch { }
+        }
+
+        private static void PollMute()
+        {
+            if (System.Threading.Interlocked.CompareExchange(ref _muteBusy, 1, 0) != 0) return;
+            try
+            {
+                bool muted = ReadMute();
+                if (muted == _muted) return;
+                _muted = muted;
+                var b = _instance;
+                if (b == null) return;
+                try
+                {
+                    b.Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (ReferenceEquals(_instance, b)) b.UpdateMute(_muted);
+                    }));
+                }
+                catch { }
+            }
+            finally { System.Threading.Interlocked.Exchange(ref _muteBusy, 0); }
+        }
+
         public static void Sync(bool show, bool immersive)
         {
             if (!show)
@@ -280,17 +383,24 @@ namespace EdgePad
             if (_instance != null && _instance.IsVisible)
             {
                 _instance.UpdateText(immersive);
+                _instance.UpdateMute(_muted);
+                StartMuteWatch();
                 return;
             }
             HideBadge();
             var b = new VideoBadge(immersive);
             _instance = b;
-            b.Closed += (s, e) => { if (ReferenceEquals(_instance, b)) _instance = null; };
+            b.Closed += (s, e) =>
+            {
+                if (ReferenceEquals(_instance, b)) { _instance = null; StopMuteWatch(); }
+            };
             try { b.Show(); } catch { _instance = null; }
+            if (_instance != null) StartMuteWatch();
         }
 
         public static void HideBadge()
         {
+            StopMuteWatch();
             if (_instance == null) return;
             var b = _instance;
             _instance = null;

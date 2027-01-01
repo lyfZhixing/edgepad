@@ -4403,6 +4403,128 @@ namespace EdgePad
                     && d1 && d2 && d3 && d4 && d5 && d6 && rectOk && smallOk;
             }, "窗口最大化切换判定不正确");
 
+            CheckBool(sb, "视频模式进度基准：按更新时间外推，不再因时间轴更新间隔长而回到开头", () =>
+            {
+                DateTimeOffset now = new DateTimeOffset(2027, 1, 1, 12, 0, 0, TimeSpan.Zero);
+                TimeSpan start = TimeSpan.Zero;
+                TimeSpan end = TimeSpan.FromMinutes(60);
+                bool t1, t2, t3, t4, t5, t6, t7;
+                // 浏览器时间轴 30 秒前更新的 10 秒位置：1× 播放，应外推到 40 秒（旧逻辑因 >10 秒不补偿，停在 10 秒附近）
+                TimeSpan p1 = VideoMode.EstimatePosition(TimeSpan.FromSeconds(10), start, end, true,
+                    now.AddSeconds(-30), now, 1.0, out t1);
+                // 2× 倍速播放，10 秒前的位置 10 秒，外推到 30 秒
+                TimeSpan p2 = VideoMode.EstimatePosition(TimeSpan.FromSeconds(10), start, end, true,
+                    now.AddSeconds(-10), now, 2.0, out t2);
+                // 暂停时不外推
+                TimeSpan p3 = VideoMode.EstimatePosition(TimeSpan.FromSeconds(10), start, end, false,
+                    now.AddSeconds(-30), now, 1.0, out t3);
+                // 外推越过片尾时夹到片尾
+                TimeSpan p4 = VideoMode.EstimatePosition(TimeSpan.FromMinutes(59), start, end, true,
+                    now.AddSeconds(-300), now, 1.0, out t4);
+                // 播放中但停在开头且没有更新时间：不可信（应走方向键相对调整，避免从头 seek）
+                TimeSpan p5 = VideoMode.EstimatePosition(TimeSpan.Zero, start, end, true,
+                    default(DateTimeOffset), now, 1.0, out t5);
+                // 刚起播 2 秒：外推后位置 2 秒，可信
+                TimeSpan p6 = VideoMode.EstimatePosition(TimeSpan.Zero, start, end, true,
+                    now.AddSeconds(-2), now, 1.0, out t6);
+                // 时间轴过期（远超视频时长）：不外推，保持原位置
+                TimeSpan p7 = VideoMode.EstimatePosition(TimeSpan.FromSeconds(10), start, end, true,
+                    now.AddHours(-2), now, 1.0, out t7);
+                // 暂停在开头：位置准确，可信
+                bool t8;
+                TimeSpan p8 = VideoMode.EstimatePosition(TimeSpan.Zero, start, end, false,
+                    default(DateTimeOffset), now, 1.0, out t8);
+                return Math.Abs(p1.TotalSeconds - 40) < 0.01 && t1
+                    && Math.Abs(p2.TotalSeconds - 30) < 0.01 && t2
+                    && Math.Abs(p3.TotalSeconds - 10) < 0.01 && t3
+                    && Math.Abs(p4.TotalSeconds - 3600) < 0.01
+                    && p5 == TimeSpan.Zero && !t5
+                    && Math.Abs(p6.TotalSeconds - 2) < 0.01 && t6
+                    && Math.Abs(p7.TotalSeconds - 10) < 0.01 && t7
+                    && p8 == TimeSpan.Zero && t8;
+            }, "视频模式进度基准推算不正确");
+
+            CheckBool(sb, "视频模式静音角标：图标矢量路径有效且落在 16×16 视口内", () =>
+            {
+                var speaker = System.Windows.Media.Geometry.Parse(VideoBadge.MuteSpeakerData);
+                var cross = System.Windows.Media.Geometry.Parse(VideoBadge.MuteCrossData);
+                var rs = speaker.Bounds;
+                var rc = cross.Bounds;
+                return !rs.IsEmpty && !rc.IsEmpty
+                    && rs.Left >= 0 && rs.Top >= 0 && rs.Right <= 16 && rs.Bottom <= 16
+                    && rs.Width > 4 && rs.Height > 6
+                    && rc.Left >= 9 && rc.Right <= 16 && rc.Top >= 4 && rc.Bottom <= 12
+                    && rc.Width > 2 && rc.Height > 2;
+            }, "静音角标图标路径无效或超出视口");
+
+            CheckBool(sb, "窗口移动后整窗重绘节拍：首次立即、连续按间隔补、停下兜底", () =>
+            {
+                bool first = WindowSurfaceHealPolicy.HealNow(5000, 0);
+                bool justHealed = !WindowSurfaceHealPolicy.HealNow(5100, 5000);
+                bool beforeGap = !WindowSurfaceHealPolicy.HealNow(5249, 5000);
+                bool atGap = WindowSurfaceHealPolicy.HealNow(5250, 5000);
+                bool longAfter = WindowSurfaceHealPolicy.HealNow(9000, 5000);
+                return first && justHealed && beforeGap && atGap && longAfter
+                    && WindowSurfaceHealPolicy.SettleMs > 0
+                    && WindowSurfaceHealPolicy.SettleMs < WindowSurfaceHealPolicy.HealEveryMs;
+            }, "整窗重绘节拍计算不正确");
+
+            CheckBool(sb, "自己的窗口拖动改走界面线程直放，未接管时仍退回后台放置队列", () =>
+            {
+                // 用内置 STATIC 类建一个不可见小窗口模拟“EdgePad 自己的窗口”
+                IntPtr h = Native.CreateWindowExW(0, "STATIC", "edgepad-own-probe", 0x80000000, 10, 10, 40, 30,
+                    IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                if (h == IntPtr.Zero) return true;   // 无桌面会话等特殊环境跳过
+                try
+                {
+                    bool own = SystemWindowTarget.IsOwnProcessWindow(h);
+                    var t = new SystemWindowTarget();
+
+                    // 1) 注册了界面线程放置入口：直接接管，参数原样传入，窗口位置保持不动（未进后台队列）
+                    IntPtr gotHwnd = IntPtr.Zero;
+                    int gx = 0, gy = 0, gw = 0, gh = 0, calls = 0;
+                    bool gMove = false, gRestore = false;
+                    SystemWindowTarget.OwnWindowPlace = (hh, x, y, w, hgt, moveOnly, restore) =>
+                    {
+                        calls++;
+                        gotHwnd = hh; gx = x; gy = y; gw = w; gh = hgt; gMove = moveOnly; gRestore = restore;
+                        return true;
+                    };
+                    t.Move(h, 123, 77);
+                    Native.RECT r1;
+                    Native.GetWindowRect(h, out r1);
+                    bool handled = calls == 1 && gotHwnd == h && gx == 123 && gy == 77 && gw == 0 && gh == 0
+                        && gMove && !gRestore
+                        && r1.Left == 10 && r1.Top == 10 && r1.Right == 50 && r1.Bottom == 40;
+
+                    // 2) 入口不接管（返回 false）→ 退回后台放置队列，由后台线程真正把窗口挪过去
+                    SystemWindowTarget.OwnWindowPlace = (hh, x, y, w, hgt, moveOnly, restore) => false;
+                    t.Move(h, 180, 140);
+                    bool moved = false;
+                    Native.RECT r2 = r1;
+                    for (int iters = 0; iters < 120 && !moved; iters++)
+                    {
+                        // 界面线程泵消息，后台线程的跨线程 SetWindowPos 才会被受理
+                        Native.MSG msg;
+                        while (Native.PeekMessageW(out msg, IntPtr.Zero, 0, 0, 1))
+                        {
+                            Native.TranslateMessage(ref msg);
+                            Native.DispatchMessageW(ref msg);
+                        }
+                        System.Threading.Thread.Sleep(10);
+                        Native.GetWindowRect(h, out r2);
+                        moved = r2.Left == 180 && r2.Top == 140;
+                    }
+                    bool zeroNotOwn = !SystemWindowTarget.IsOwnProcessWindow(IntPtr.Zero);
+                    return own && handled && moved && zeroNotOwn;
+                }
+                finally
+                {
+                    SystemWindowTarget.OwnWindowPlace = null;
+                    Native.DestroyWindow(h);
+                }
+            }, "自己的窗口拖动路由不正确");
+
             CheckBool(sb, "不同提示音峰值响度已统一（避免忽大忽小）", () =>
             {
                 Func<byte[], int> peak = w =>

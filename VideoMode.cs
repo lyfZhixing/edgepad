@@ -263,8 +263,19 @@ namespace EdgePad
                 var t = s.GetTimelineProperties();
                 string status = info != null ? info.PlaybackStatus.ToString() : "?";
                 if (t == null) return "app=" + s.SourceAppUserModelId + " status=" + status + " timeline=null";
+                bool playing = info != null && info.PlaybackStatus.ToString() == "Playing";
+                double rate = info != null && info.PlaybackRate.HasValue && info.PlaybackRate.Value > 0
+                    ? info.PlaybackRate.Value : 1.0;
+                double age = t.LastUpdatedTime == default(DateTimeOffset)
+                    ? double.NaN : (DateTimeOffset.UtcNow - t.LastUpdatedTime).TotalSeconds;
+                bool trusted;
+                var est = EstimatePosition(t.Position, t.StartTime, t.EndTime, playing,
+                    t.LastUpdatedTime, DateTimeOffset.UtcNow, rate, out trusted);
                 return "app=" + s.SourceAppUserModelId + " status=" + status
-                       + " pos=" + t.Position + " start=" + t.StartTime + " end=" + t.EndTime
+                       + " pos=" + t.Position + " est=" + est + " trusted=" + (trusted ? "1" : "0")
+                       + " age=" + (double.IsNaN(age) ? "无" : age.ToString("0.0") + "s")
+                       + " rate=" + rate.ToString("0.##")
+                       + " start=" + t.StartTime + " end=" + t.EndTime
                        + " seek=" + t.MinSeekTime + ".." + t.MaxSeekTime;
             }
             catch (Exception ex) { return "异常：" + ex.Message; }
@@ -1372,22 +1383,43 @@ namespace EdgePad
                     return false;
                 }
 
-                TimeSpan pos = t.Position;
+                TimeSpan pos;
                 bool playing = false;
+                double rate = 1.0;
                 try
                 {
                     var info = s.GetPlaybackInfo();
                     playing = info != null && info.PlaybackStatus.ToString() == "Playing";
+                    if (info != null && info.PlaybackRate.HasValue && info.PlaybackRate.Value > 0)
+                        rate = info.PlaybackRate.Value;
                 }
                 catch { }
 
-                if (playing && t.LastUpdatedTime != default(DateTimeOffset))
+                bool trusted;
+                TimeSpan rawPos = t.Position;
+                pos = EstimatePosition(rawPos, start, end, playing, t.LastUpdatedTime,
+                    DateTimeOffset.UtcNow, rate, out trusted);
+
+                if (!trusted)
                 {
-                    double age = (DateTimeOffset.Now - t.LastUpdatedTime).TotalSeconds;
-                    if (age > 0 && age < 10) pos += TimeSpan.FromSeconds(age);
+                    // 播放中却只能拿到“停在开头”的位置（播放器没上报时间轴，或时间轴长时间没更新）：
+                    // 若拿它当基准 seek，第一下就会把视频拉回片头，改为方向键相对步进（从当前进度加减）。
+                    Log.Write("视频模式：播放器未上报可信进度（pos=" + Format(rawPos) + " 距上次更新="
+                        + (t.LastUpdatedTime == default(DateTimeOffset) ? "无"
+                            : (DateTimeOffset.UtcNow - t.LastUpdatedTime).TotalSeconds.ToString("0.0") + "s")
+                        + "），本次改用方向键相对调整");
+                    lock (Gate)
+                    {
+                        _scrubActive = false;
+                        _scrubSession = null;
+                    }
+                    return false;
                 }
-                if (pos < start) pos = start;
-                if (pos > end) pos = end;
+
+                Log.Write("视频模式：进度基准=" + Format(pos) + "（原始=" + Format(rawPos) + " 距上次更新="
+                    + (t.LastUpdatedTime == default(DateTimeOffset) ? "无"
+                        : (DateTimeOffset.UtcNow - t.LastUpdatedTime).TotalSeconds.ToString("0.0") + "s")
+                    + " 播放=" + (playing ? "是" : "否") + " 倍率=" + rate.ToString("0.##") + "）");
 
                 TimeSpan min = t.MinSeekTime > start ? t.MinSeekTime : start;
                 TimeSpan max = t.MaxSeekTime >= min ? t.MaxSeekTime : end;
@@ -1412,6 +1444,50 @@ namespace EdgePad
                 if (notifyFailure) Post("视频模式", "读不到播放进度", -1);
                 return false;
             }
+        }
+
+        /// <summary>
+        /// 估算“此刻”的真实播放位置。SMTC 的 Position 只是 LastUpdatedTime 那一刻的快照
+        /// （Windows 媒体浮层同样按 位置 + 经过时间 × 倍速 外推；浏览器的时间轴可能十几秒到几十秒才更新一次），
+        /// 所以不能只看 Position，也不能把外推限制在几秒内——否则第一下拖动会从旧位置甚至片头开始算。
+        /// trustworthy=false 表示播放中却停在起点、且时间轴没有可用的更新时间（播放器没上报），应改用方向键相对调整。
+        /// </summary>
+        internal static TimeSpan EstimatePosition(TimeSpan position, TimeSpan start, TimeSpan end,
+            bool playing, DateTimeOffset lastUpdated, DateTimeOffset now, double rate, out bool trustworthy)
+        {
+            if (end <= start)
+            {
+                trustworthy = false;
+                return position < start ? start : (position > end ? end : position);
+            }
+
+            TimeSpan dur = end - start;
+            TimeSpan pos = position;
+            if (pos < start) pos = start;
+            if (pos > end) pos = end;
+            if (double.IsNaN(rate) || double.IsInfinity(rate) || rate <= 0) rate = 1.0;
+
+            bool extrapolated = false;
+            if (playing && lastUpdated != default(DateTimeOffset))
+            {
+                double age = (now - lastUpdated).TotalSeconds;
+                // 上限取视频时长 + 5 秒：超过这个跨度说明时间轴太旧（暂停/切换后未刷新），外推会直接冲到片尾
+                if (age > 0 && age <= dur.TotalSeconds + 5.0)
+                {
+                    double maxAdv = dur.TotalSeconds - (pos - start).TotalSeconds;
+                    double adv = age * rate;
+                    if (adv > maxAdv) adv = maxAdv;
+                    if (adv > 0) pos = pos + TimeSpan.FromSeconds(adv);
+                    extrapolated = true;
+                }
+            }
+
+            if (pos < start) pos = start;
+            if (pos > end) pos = end;
+
+            // 播放中却仍在起点，又没能靠更新时间外推出来 → 位置基本不可信（不要拿它当 seek 基准）
+            trustworthy = !(playing && dur.TotalSeconds > 5.0 && pos <= start && !extrapolated);
+            return pos;
         }
 
         /// <summary>相对底部边缘起点的秒数（右正左负）。从起点位置重算，不会越跳越偏。</summary>
