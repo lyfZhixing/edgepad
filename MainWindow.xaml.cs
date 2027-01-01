@@ -1553,8 +1553,12 @@ namespace EdgePad
         {
             try
             {
-                if (_engine.S.StartWithWindows) Autostart.Set(true);
-                else Autostart.SyncIfEnabled();
+                bool adminManaged = Tray.IsAdministrator() && _engine.S.RunAsAdministrator;
+                if (!adminManaged)
+                {
+                    if (_engine.S.StartWithWindows) Autostart.Set(true);
+                    else Autostart.SyncIfEnabled();
+                }
 
                 // 管理员实例：对齐登录提权计划任务（开启则创建/刷新，关闭则删除并恢复普通自启）
                 if (Tray.IsAdministrator())
@@ -1617,46 +1621,61 @@ namespace EdgePad
                     return;
                 }
 
-                // 已经是管理员（例如托盘里临时提权启动）→ 只开启记忆，无需重启
-                if (_engine.S.StartWithWindows)
+                // 已经是管理员（例如托盘里临时提权启动）→ 后台对齐计划任务，不阻塞界面线程
+                bool startWithWin = _engine.S.StartWithWindows;
+                System.Threading.Tasks.Task.Run(() =>
                 {
-                    string err;
-                    bool ok = AdminAutostart.Enable(out err);
-                    OnNotify(ok
-                        ? "管理员模式已开启：重启电脑后仍会自动以管理员权限启动"
-                        : ("管理员模式已开启，但登录自启任务创建失败：" + err));
-                    LogTrace("管理员登录自启任务：" + (ok ? "已创建" : ("失败 " + err)));
-                }
-                else
-                {
-                    AdminAutostart.Disable(out _);
-                    OnNotify("管理员模式已开启（开机启动已关闭，手动启动时将请求管理员权限）");
-                }
-                _adminBusy = false;
-                UpdateAdminUi();
+                    string err = "";
+                    bool ok = startWithWin ? AdminAutostart.Enable(out err) : AdminAutostart.Disable(out err);
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_exiting) return;
+                        if (startWithWin)
+                        {
+                            OnNotify(ok
+                                ? "管理员模式已开启：重启电脑后仍会自动以管理员权限启动"
+                                : ("管理员模式已开启，但登录自启任务创建失败：" + err));
+                            LogTrace("管理员登录自启任务：" + (ok ? "已创建" : ("失败 " + err)));
+                        }
+                        else
+                        {
+                            OnNotify("管理员模式已开启（开机启动已关闭，手动启动时将请求管理员权限）");
+                        }
+                        _adminBusy = false;
+                        UpdateAdminUi();
+                    }));
+                });
                 return;
             }
 
-            // 关闭管理员开关：取消记忆，删除提权任务，恢复普通开机自启；管理员会话中则降权重启
+            // 关闭管理员开关：取消记忆，后台删除提权任务并恢复普通开机自启；管理员会话中再降权重启
             _engine.S.RunAsAdministrator = false;
             _engine.S.Save();
-            string derr;
-            bool removed = AdminAutostart.Disable(out derr);
-            if (!removed) LogTrace("删除管理员登录自启任务失败：" + derr);
-            if (_engine.S.StartWithWindows) Autostart.Set(true);
-            if (admin)
+            bool restoreStartup = _engine.S.StartWithWindows;
+            System.Threading.Tasks.Task.Run(() =>
             {
-                if (!LaunchAsNormalUserRelaunch())
+                string derr;
+                bool removed = AdminAutostart.Disable(out derr);
+                if (restoreStartup) Autostart.Set(true);
+                Dispatcher.BeginInvoke(new Action(() =>
                 {
+                    if (_exiting) return;
+                    if (!removed) LogTrace("删除管理员登录自启任务失败：" + derr);
+                    if (admin)
+                    {
+                        if (!LaunchAsNormalUserRelaunch())
+                        {
+                            _adminBusy = false;
+                            UpdateAdminUi();
+                            OnNotify("已关闭管理员模式，下次启动起以普通权限运行");
+                        }
+                        return;
+                    }
                     _adminBusy = false;
                     UpdateAdminUi();
-                    OnNotify("已关闭管理员模式，下次启动起以普通权限运行");
-                }
-                return;
-            }
-            _adminBusy = false;
-            UpdateAdminUi();
-            OnNotify("已关闭管理员模式");
+                    OnNotify("已关闭管理员模式");
+                }));
+            });
         }
 
         private void RestoreAfterFailedAdminLaunch(bool wasVisible, WindowState prevState)
@@ -1727,7 +1746,7 @@ namespace EdgePad
             }
         }
 
-        /// <summary>从管理员进程降权重启：交给当前登录用户的 explorer.exe 启动，避免子进程继承管理员令牌。</summary>
+        /// <summary>从管理员进程降权重启：复制桌面 Shell（explorer.exe）的中完整性令牌带参启动，避免子进程继承管理员令牌。</summary>
         private bool LaunchAsNormalUserRelaunch()
         {
             try { _engine.S.Save(); } catch { }
@@ -1740,8 +1759,14 @@ namespace EdgePad
             try { Hide(); } catch { }
             try
             {
-                string args = "\"" + exe + "\" " + (wasVisible ? "--relaunch" : "--relaunch --tray");
-                Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = true });
+                string args = wasVisible ? "--relaunch" : "--relaunch --tray";
+                string err;
+                if (!AdminAutostart.LaunchAsDesktopUser(exe, args, out err))
+                {
+                    LogTrace("以普通权限重启失败：" + err);
+                    RestoreAfterFailedAdminLaunch(wasVisible, prevState);
+                    return false;
+                }
                 LogTrace("正在以普通权限重启 EdgePad…");
                 _reallyExit = true;
                 ExitApp();
@@ -1902,6 +1927,7 @@ namespace EdgePad
             }
             catch { }
             try { CopilotGuard.Stop(); } catch { }
+            try { if (_source != null) _source.Dispose(); } catch { }
             try { if (_magnifier != null) { _magnifier.Dispose(); _magnifier = null; } } catch { }
             try { ClickSuppressor.Uninstall(); } catch { }
             try { MouseAction.ReleaseHeld(); } catch { }
@@ -1938,12 +1964,10 @@ namespace EdgePad
             if (_applying) return;
             bool on = ChkStartup.IsChecked == true;
             bool admin = Tray.IsAdministrator();
-            string msg;
 
             if (!on)
             {
                 bool ok = Autostart.Set(false);
-                if (admin && AdminAutostart.IsInstalled()) AdminAutostart.Disable(out _);
                 if (!ok)
                 {
                     _applying = true;
@@ -1952,45 +1976,69 @@ namespace EdgePad
                     OnNotify("开机启动设置失败（注册表写入被拒绝）");
                     return;
                 }
-                msg = "已取消开机启动";
-            }
-            else if (_engine.S.RunAsAdministrator && admin)
-            {
-                string err;
-                if (AdminAutostart.Enable(out err))
+                _engine.S.StartWithWindows = false;
+                _engine.S.Save();
+                OnNotify("已取消开机启动");
+                if (admin)
                 {
-                    msg = "已设为开机启动（管理员权限静默启动）";
+                    System.Threading.Tasks.Task.Run(() =>
+                    {
+                        string derr;
+                        if (!AdminAutostart.Disable(out derr))
+                            LogTrace("删除管理员登录自启任务失败：" + derr);
+                    });
                 }
-                else if (Autostart.Set(true))
-                {
-                    msg = "已设为开机启动（普通权限；管理员计划任务创建失败）";
-                    LogTrace("管理员计划任务创建失败：" + err);
-                }
-                else
-                {
-                    _applying = true;
-                    ChkStartup.IsChecked = false;
-                    _applying = false;
-                    OnNotify("开机启动设置失败");
-                    return;
-                }
-            }
-            else
-            {
-                if (!Autostart.Set(true))
-                {
-                    _applying = true;
-                    ChkStartup.IsChecked = !on;
-                    _applying = false;
-                    OnNotify("开机启动设置失败（注册表写入被拒绝）");
-                    return;
-                }
-                msg = "已设为开机启动（托盘静默启动）";
+                return;
             }
 
-            _engine.S.StartWithWindows = on;
+            if (_engine.S.RunAsAdministrator && admin)
+            {
+                ChkStartup.IsEnabled = false;
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    string err;
+                    bool taskOk = AdminAutostart.Enable(out err);
+                    bool fallbackOk = !taskOk && Autostart.Set(true);
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_exiting) return;
+                        ChkStartup.IsEnabled = true;
+                        if (taskOk)
+                        {
+                            _engine.S.StartWithWindows = true;
+                            _engine.S.Save();
+                            OnNotify("已设为开机启动（管理员权限静默启动）");
+                        }
+                        else if (fallbackOk)
+                        {
+                            _engine.S.StartWithWindows = true;
+                            _engine.S.Save();
+                            OnNotify("已设为开机启动（普通权限；管理员计划任务创建失败）");
+                            LogTrace("管理员计划任务创建失败：" + err);
+                        }
+                        else
+                        {
+                            _applying = true;
+                            ChkStartup.IsChecked = false;
+                            _applying = false;
+                            OnNotify("开机启动设置失败");
+                        }
+                    }));
+                });
+                return;
+            }
+
+            if (!Autostart.Set(true))
+            {
+                _applying = true;
+                ChkStartup.IsChecked = !on;
+                _applying = false;
+                OnNotify("开机启动设置失败（注册表写入被拒绝）");
+                return;
+            }
+            _engine.S.StartWithWindows = true;
             _engine.S.Save();
-            OnNotify(msg);
+            OnNotify("已设为开机启动（托盘静默启动）");
         }
 
         private void ToggleMini()
@@ -2401,8 +2449,12 @@ namespace EdgePad
             SldPointerSpeed.Value = pointerSpeed;
             TxtPointerSpeed.Text = FormatSpeed(pointerSpeed);
             ChkTray.IsChecked = _engine.S.MinimizeToTray;
-            ChkStartup.IsChecked = Autostart.IsEnabled();
-            _engine.S.StartWithWindows = ChkStartup.IsChecked == true;
+            // 管理员模式下开机自启由计划任务接管并会移除 HKCU Run，不能用 Autostart.IsEnabled() 反写配置
+            bool startupOn = _engine.S.RunAsAdministrator
+                ? _engine.S.StartWithWindows
+                : Autostart.IsEnabled();
+            ChkStartup.IsChecked = startupOn;
+            _engine.S.StartWithWindows = startupOn;
             Pad.NumpadPreview = _tab == "numpad" || NumpadMode.On;
             Pad.NumpadMargin = _engine.S.NumpadMargin;
             Pad.NumpadRightAlign = _engine.S.NumpadRightAlign;

@@ -4637,6 +4637,108 @@ namespace EdgePad
                 return mn > 5000 && mx <= (int)(mn * 1.06);
             }, "提示音峰值响度不一致");
 
+            CheckBool(sb, "PR#10 审查回归：UsesCopilot 识别组合 Copilot 键（Ctrl+Copilot / Alt+Copilot）", () =>
+            {
+                return DragResizeModifier.UsesCopilot("Copilot")
+                    && DragResizeModifier.UsesCopilot("Ctrl+Copilot")
+                    && DragResizeModifier.UsesCopilot("Alt+Copilot")
+                    && !DragResizeModifier.UsesCopilot("Ctrl+Alt");
+            }, "组合 Copilot 键未能触发 UsesCopilot");
+
+            CheckBool(sb, "PR#10 审查回归：GestureProfile.Merge 正确合并 VideoAutoEnable 与 VideoAutoRules", () =>
+            {
+                var sLocal = Settings.CreateDefault();
+                sLocal.VideoAutoEnable = false;
+                sLocal.VideoAutoRules = new List<VideoAutoRule>
+                {
+                    new VideoAutoRule { Process = "potplayermini64", Trigger = SceneTriggerModes.Fullscreen }
+                };
+                var sRemote = Settings.CreateDefault();
+                sRemote.VideoAutoEnable = true;
+                sRemote.VideoAutoRules = new List<VideoAutoRule>
+                {
+                    new VideoAutoRule { Process = "potplayermini64", Trigger = SceneTriggerModes.MaximizedOrFullscreen },
+                    new VideoAutoRule { Process = "vlc", Trigger = SceneTriggerModes.Fullscreen }
+                };
+                int adopted, kept;
+                var merged = GestureProfile.Merge(
+                    GestureProfile.FromSettings(sLocal, DateTime.UtcNow),
+                    GestureProfile.FromSettings(sRemote, DateTime.UtcNow),
+                    out adopted, out kept);
+                return merged != null
+                    && merged.VideoAutoEnable
+                    && merged.VideoAutoRules != null
+                    && merged.VideoAutoRules.Count == 2
+                    && merged.VideoAutoRules.Exists(r => r.Process == "potplayermini64" && r.Trigger == SceneTriggerModes.Fullscreen)
+                    && merged.VideoAutoRules.Exists(r => r.Process == "vlc" && r.Trigger == SceneTriggerModes.Fullscreen);
+            }, "WebDAV 合并遗漏了 VideoAutoEnable 或 VideoAutoRules");
+
+            CheckBool(sb, "PR#10 审查回归：新桌面播放器均纳入 IsLocalDesktopPlayer", () =>
+            {
+                return VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Mpc)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.KmPlayer)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.QqPlayer)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Storm)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Xmp)
+                    && VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.TvBoxDesktop)
+                    && !VideoMode.IsLocalDesktopPlayer(VideoPlayerKind.Browser);
+            }, "新增桌面播放器未被 IsLocalDesktopPlayer 识别");
+
+            CheckBool(sb, "PR#10 审查回归：视频沉浸模式下单指静止按住左键不误触发", () =>
+            {
+                long tt = 1000;
+                var states = new List<bool>();
+                bool prevVideo = VideoMode.On;
+                try
+                {
+                    VideoMode.Set(true);
+                    Play(e =>
+                    {
+                        e.TouchLeftInject = down => states.Add(down);
+                        e.S.TouchLeftHold = true;
+                        e.S.TouchLeftHoldDelayMs = 150;
+                        e.S.VideoImmersive = true;
+                        Feed(e, 1, 900, 600);
+                        tt += 220;
+                        e.Tick();
+                        Feed(e, 0, 0, 0);
+                    }, null, () => tt);
+                    return states.Count == 0;
+                }
+                finally
+                {
+                    VideoMode.Set(prevVideo);
+                }
+            }, "视频沉浸模式下单指静止按住仍误注入了左键");
+
+            CheckBool(sb, "PR#10 审查回归：打字暂停期间抬手不卡死下一次单指静止按住左键", () =>
+            {
+                long tt = 2000;
+                var states = new List<bool>();
+                Play(e =>
+                {
+                    e.TouchLeftInject = down => states.Add(down);
+                    e.S.TouchLeftHold = true;
+                    e.S.TouchLeftHoldDelayMs = 150;
+                    e.S.TypingGuard = true;
+                    e.S.TypingPauseAll = true;
+                    e.S.TypingQuietMs = 300;
+                    e.NotifyKeystroke();
+                    // 打字静默期内落指再抬指
+                    tt += 50;
+                    Feed(e, 1, 900, 600);
+                    tt += 50;
+                    Feed(e, 0, 0, 0);
+                    // 打字静默期结束后重新单指静止按住
+                    tt += 400;
+                    Feed(e, 1, 900, 600);
+                    tt += 200;
+                    e.Tick();
+                    Feed(e, 0, 0, 0);
+                }, null, () => tt);
+                return states.Count == 2 && states[0] && !states[1];
+            }, "打字暂停期间抬手导致 _tlBlock 残留、下一次单指按住失效");
+
             sb.AppendLine();
             sb.AppendLine("结果：通过 " + _pass + " 项，失败 " + _fail + " 项");
 

@@ -205,15 +205,26 @@ namespace EdgePad
             string friendly = "";
             try
             {
-                foreach (var p in Process.GetProcessesByName(key))
+                // 优先用保留连字符的原始进程名查询（如 mpc-hc64 / tvbox-desktop），未命中再退回归一化名
+                string raw = (proc ?? "").Trim();
+                if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    raw = raw.Substring(0, raw.Length - 4);
+                var candidates = !string.IsNullOrEmpty(raw) && !string.Equals(raw, key, StringComparison.OrdinalIgnoreCase)
+                    ? new[] { raw, key }
+                    : new[] { key };
+                foreach (var cname in candidates)
                 {
-                    try
+                    foreach (var p in Process.GetProcessesByName(cname))
                     {
-                        friendly = ResolveFriendlyName(p);
-                        if (!string.IsNullOrEmpty(friendly) && !string.Equals(friendly, key, StringComparison.OrdinalIgnoreCase)) break;
+                        try
+                        {
+                            friendly = ResolveFriendlyName(p);
+                            if (!string.IsNullOrEmpty(friendly) && !string.Equals(friendly, key, StringComparison.OrdinalIgnoreCase)) break;
+                        }
+                        catch { }
+                        finally { try { p.Dispose(); } catch { } }
                     }
-                    catch { }
-                    finally { try { p.Dispose(); } catch { } }
+                    if (!string.IsNullOrEmpty(friendly)) break;
                 }
             }
             catch { }

@@ -205,7 +205,12 @@ namespace EdgePad
         public static bool UsesCopilot(string key)
         {
             string norm = Normalize(key);
-            return norm == Copilot || norm.StartsWith(Copilot + "+", StringComparison.Ordinal);
+            if (string.IsNullOrEmpty(norm)) return false;
+            foreach (var tok in norm.Split('+'))
+            {
+                if (tok == Copilot) return true;
+            }
+            return false;
         }
     }
 
@@ -1089,7 +1094,26 @@ namespace EdgePad
 
         public void Restore(IntPtr hwnd)
         {
-            if (hwnd != IntPtr.Zero) Native.ShowWindow(hwnd, 9);
+            if (hwnd == IntPtr.Zero || Native.IsHungAppWindow(hwnd)) return;
+            Native.ShowWindow(hwnd, 9);
+        }
+
+        private volatile bool _placeShutdown;
+
+        /// <summary>退出应用时停止后台放置与看门狗线程，并恢复系统计时器精度。</summary>
+        public void Shutdown()
+        {
+            lock (_placeGate)
+            {
+                _placeShutdown = true;
+                _placePending = false;
+                if (_placeTimerRaised)
+                {
+                    try { Native.TimeEndPeriod(1); } catch { }
+                    _placeTimerRaised = false;
+                }
+                Monitor.PulseAll(_placeGate);
+            }
         }
 
         public void SetWindowRect(IntPtr hwnd, int x, int y, int width, int height)
@@ -1148,7 +1172,11 @@ namespace EdgePad
         public void FlushPlacement(IntPtr hwnd, int timeoutMs)
         {
             long seq;
-            lock (_placeGate) seq = _placePostedSeq;
+            lock (_placeGate)
+            {
+                if (hwnd != IntPtr.Zero && _placeHwnd != hwnd) return;
+                seq = _placePostedSeq;
+            }
             if (seq == 0) return;
             var sw = Stopwatch.StartNew();
             while (Volatile.Read(ref _placeDoneSeq) < seq && sw.ElapsedMilliseconds < timeoutMs)
@@ -1222,12 +1250,13 @@ namespace EdgePad
 
             while (true)
             {
-                // 被看门狗放弃（卡在无响应的目标窗口上）后，旧线程返回时自行退出
-                if (!IsCurrentPlacementWorker(self)) return;
+                // 退出或被看门狗放弃（卡在无响应的目标窗口上）后，旧线程返回时自行退出
+                if (_placeShutdown || !IsCurrentPlacementWorker(self)) return;
 
                 // 1) 取最新目标：输入线程 125Hz 写入，这里只拿最新一帧，中间帧被覆盖合并
                 lock (_placeGate)
                 {
+                    if (_placeShutdown) return;
                     if (_placePending)
                     {
                         dHwnd = _placeHwnd;
@@ -1241,13 +1270,21 @@ namespace EdgePad
                     }
                     else if (!hasDesired)
                     {
-                        if (_placeTimerRaised
-                            && ElapsedMs(_placeLastActivityTs, Stopwatch.GetTimestamp()) >= ResizeIdleTimerMs)
+                        if (_placeTimerRaised)
                         {
-                            try { Native.TimeEndPeriod(1); } catch { }
-                            _placeTimerRaised = false;
+                            if (ElapsedMs(_placeLastActivityTs, Stopwatch.GetTimestamp()) >= ResizeIdleTimerMs)
+                            {
+                                try { Native.TimeEndPeriod(1); } catch { }
+                                _placeTimerRaised = false;
+                            }
+                            else
+                            {
+                                Monitor.Wait(_placeGate, 20);
+                                continue;
+                            }
                         }
-                        Monitor.Wait(_placeGate, 20);
+                        // 计时器精度已恢复且无待处理目标：深度休眠直到下次 EnqueuePlacement / Shutdown 唤醒
+                        Monitor.Wait(_placeGate);
                         continue;
                     }
                 }
@@ -1304,10 +1341,11 @@ namespace EdgePad
                     continue;
                 }
 
-                // 4) 目标窗口无响应：先别往它队列里塞消息，保留目标等它恢复后继续
+                // 4) 目标窗口无响应：放弃本帧目标，避免持续空转、阻塞 FlushPlacement 及一直占用 1ms 系统时钟精度
                 if (Native.IsHungAppWindow(dHwnd))
                 {
-                    Thread.Sleep(20);
+                    hasDesired = false;
+                    Volatile.Write(ref _placeDoneSeq, dSeq);
                     continue;
                 }
 
@@ -1388,19 +1426,24 @@ namespace EdgePad
         /// </summary>
         private void PlacementWatchdogLoop()
         {
-            while (true)
+            while (!_placeShutdown)
             {
                 Thread.Sleep(400);
+                if (_placeShutdown) return;
                 long ts = Volatile.Read(ref _syncStartTs);
                 if (ts == 0) continue;
                 if (ElapsedMs(ts, Stopwatch.GetTimestamp()) < ResizeSyncStuckMs) continue;
-                IntPtr h = _syncHwnd;
+                IntPtr h;
+                lock (_placeGate) { h = _syncHwnd; }
                 if (h == IntPtr.Zero || !Native.IsHungAppWindow(h)) continue;
                 lock (_placeGate)
                 {
-                    if (Volatile.Read(ref _syncStartTs) != ts) continue;
+                    if (_placeShutdown || Volatile.Read(ref _syncStartTs) != ts) continue;
                     _syncThread = null;
                     Volatile.Write(ref _syncStartTs, 0L);
+                    // 推进完成序号，避免 FlushPlacement 卡在已被放弃的旧任务上
+                    long posted = _placePostedSeq;
+                    if (Volatile.Read(ref _placeDoneSeq) < posted) Volatile.Write(ref _placeDoneSeq, posted);
                     var t = new Thread(PlacementLoop) { IsBackground = true, Name = "EdgePad.WindowPlace", Priority = ThreadPriority.Normal };
                     _placeThread = t;
                     t.Start();

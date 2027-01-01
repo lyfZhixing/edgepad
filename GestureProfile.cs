@@ -452,6 +452,23 @@ namespace EdgePad
             merged.ThreeFingerLiftContinue = Pick(local.ThreeFingerLiftContinue, remote.ThreeFingerLiftContinue, defaults.ThreeFingerLiftContinue);
             merged.TouchLeftHold = Pick(local.TouchLeftHold, remote.TouchLeftHold, defaults.TouchLeftHold);
             merged.TouchLeftHoldDelayMs = Pick(local.TouchLeftHoldDelayMs, remote.TouchLeftHoldDelayMs, defaults.TouchLeftHoldDelayMs);
+            merged.VideoAutoEnable = Pick(local.VideoAutoEnable, remote.VideoAutoEnable, defaults.VideoAutoEnable);
+
+            // 视频模式按程序规则按进程名合并：同进程本地优先，云端独有的补进来
+            var seenVideoRules = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            merged.VideoAutoRules = new List<VideoAutoRule>();
+            var localRules = local.ResolveVideoAutoRules();
+            var remoteRules = remote.ResolveVideoAutoRules();
+            foreach (var r in localRules)
+            {
+                string rk = ForegroundApp.NormalizeProc(r.Process);
+                if (seenVideoRules.Add(rk)) merged.VideoAutoRules.Add(r.Clone());
+            }
+            foreach (var r in remoteRules)
+            {
+                string rk = ForegroundApp.NormalizeProc(r.Process);
+                if (seenVideoRules.Add(rk)) { merged.VideoAutoRules.Add(r.Clone()); adopted++; }
+            }
 
             merged.SavedAt = DateTime.UtcNow;
             return merged;

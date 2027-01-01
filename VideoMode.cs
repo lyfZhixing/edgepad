@@ -288,7 +288,13 @@ namespace EdgePad
         {
             return kind == VideoPlayerKind.PotPlayer
                 || kind == VideoPlayerKind.Vlc
-                || kind == VideoPlayerKind.Mpv;
+                || kind == VideoPlayerKind.Mpv
+                || kind == VideoPlayerKind.Mpc
+                || kind == VideoPlayerKind.KmPlayer
+                || kind == VideoPlayerKind.QqPlayer
+                || kind == VideoPlayerKind.Storm
+                || kind == VideoPlayerKind.Xmp
+                || kind == VideoPlayerKind.TvBoxDesktop;
         }
 
         /// <summary>判定 SMTC 会话来源是否与当前前台进程匹配，防止后台标签页/音乐软件抢走前景播放器的控制权。</summary>
@@ -1009,10 +1015,14 @@ namespace EdgePad
             var kind = DetectPlayer(preset);
             var site = DetectWebSite(kind);
             string chord;
-            if (kind == VideoPlayerKind.Browser || kind == VideoPlayerKind.GlobalSpeed || kind == VideoPlayerKind.Generic)
+            if (kind == VideoPlayerKind.Browser || kind == VideoPlayerKind.GlobalSpeed || kind == VideoPlayerKind.Generic
+                || kind == VideoPlayerKind.TvBoxDesktop || kind == VideoPlayerKind.QqPlayer
+                || kind == VideoPlayerKind.Storm || kind == VideoPlayerKind.Xmp)
                 chord = "Esc";
-            else if (kind == VideoPlayerKind.PotPlayer)
+            else if (kind == VideoPlayerKind.PotPlayer || kind == VideoPlayerKind.KmPlayer)
                 chord = "Enter";
+            else if (kind == VideoPlayerKind.Mpc)
+                chord = "Alt+Enter";
             else if (kind == VideoPlayerKind.SystemPlayer)
                 chord = "F11";
             else

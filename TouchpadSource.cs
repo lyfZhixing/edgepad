@@ -312,8 +312,16 @@ namespace EdgePad
             }
 
             var dev = new Dev { Path = path, Pp = pp, ReportLen = caps.InputReportByteLength };
-            ReadRanges(pp, caps, dev);
-            return dev;
+            try
+            {
+                ReadRanges(pp, caps, dev);
+                return dev;
+            }
+            catch
+            {
+                Native.HidD_FreePreparsedData(pp);
+                return null;
+            }
         }
 
         /// <summary>把新发现的设备登记进实例字典并发出日志（必须在界面线程调用）。</summary>
@@ -366,21 +374,76 @@ namespace EdgePad
                 {
                     foreach (var path in Native.EnumHidPaths())
                     {
-                        if (existing.Contains(path)) continue;
+                        if (!existing.Add(path)) continue;
                         var dev = TryOpenTouchpad(path);
                         if (dev != null) found.Add(dev);
                     }
                 }
                 catch { }
                 double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                if (onCompleted == null)
+                {
+                    foreach (var dev in found)
+                        try { Native.HidD_FreePreparsedData(dev.Pp); } catch { }
+                    Interlocked.Exchange(ref _scanBusy, 0);
+                    return;
+                }
                 lock (_scanGate)
                 {
+                    if (_pendingScanDevs != null)
+                    {
+                        foreach (var old in _pendingScanDevs)
+                            try { Native.HidD_FreePreparsedData(old.Pp); } catch { }
+                    }
                     _pendingScanDevs = found;
                     _pendingScanMs = ms;
                 }
-                try { if (onCompleted != null) onCompleted(); } catch { }
+                try
+                {
+                    onCompleted();
+                }
+                catch
+                {
+                    // 回调异常（如窗口已关闭）：释放未消费句柄并复位 _scanBusy，防止永久锁死
+                    List<Dev> orphan;
+                    lock (_scanGate)
+                    {
+                        orphan = _pendingScanDevs;
+                        _pendingScanDevs = null;
+                    }
+                    if (orphan != null)
+                        foreach (var dev in orphan)
+                            try { Native.HidD_FreePreparsedData(dev.Pp); } catch { }
+                    Interlocked.Exchange(ref _scanBusy, 0);
+                }
             });
             return true;
+        }
+
+        /// <summary>释放所有 HID 预解析数据与非托管缓冲区。</summary>
+        public void Dispose()
+        {
+            List<Dev> pending;
+            lock (_scanGate)
+            {
+                pending = _pendingScanDevs;
+                _pendingScanDevs = null;
+            }
+            if (pending != null)
+            {
+                foreach (var dev in pending)
+                    try { Native.HidD_FreePreparsedData(dev.Pp); } catch { }
+            }
+            foreach (var kv in _devs)
+                try { Native.HidD_FreePreparsedData(kv.Value.Pp); } catch { }
+            _devs.Clear();
+            if (_rawBuf != IntPtr.Zero)
+            {
+                try { Marshal.FreeHGlobal(_rawBuf); } catch { }
+                _rawBuf = IntPtr.Zero;
+                _rawCap = 0;
+            }
+            Interlocked.Exchange(ref _scanBusy, 0);
         }
 
         /// <summary>在界面线程应用后台重扫结果，返回本次后台扫描耗时（毫秒）。</summary>

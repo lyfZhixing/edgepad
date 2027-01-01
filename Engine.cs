@@ -414,15 +414,16 @@ namespace EdgePad
         private void CancelTouchLeft(string reason, long now, bool fingersDown = true)
         {
             if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown(reason, true);
-            if (fingersDown) _tlBlock = true;   // 当前仍未抬手：等所有手指抬离后才允许下次重新起算
+            // 手指仍未抬离时置块等待全部抬手；已全部抬离时必须复位，避免下次单指按住整段被吞
+            _tlBlock = fingersDown;
         }
 
         /// <summary>每帧喂入（已按防误触过滤后的）单指触点：静止达到设定延迟后按下左键，抬手/打断松开。</summary>
         private void UpdateTouchLeft(List<Contact> contacts, int n, int maxX, int maxY, long now)
         {
-            if (!S.TouchLeftHold)
+            if (!S.TouchLeftHold || (VideoMode.On && S.VideoImmersive))
             {
-                if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown("功能关闭", true);
+                if (_tlTracking || _tlDownSent) ReleaseTouchLeftDown(!S.TouchLeftHold ? "功能关闭" : "视频沉浸模式接管", true);
                 _tlBlock = n > 0;
                 return;
             }
@@ -765,10 +766,10 @@ namespace EdgePad
             if (_twoActive && n != 2) FinishTwo(now);
 
             // 三指拖动/缩放中抬起一两根手指：仿 ThreeFingerDrag，用剩下手指继续拖动，全部抬离才结束。
-            // 启用了「手指切换触发调整大小」时，即使用户没开抬指续拖，也要先接管剩余手指直到延迟判定。
+            // 启用了「手指切换触发调整大小」时（仅窗口拖动模式），即使用户没开抬指续拖，也要先接管剩余手指直到延迟判定。
             if (_threeDragging && n > 0 && n < 3
-                && (S.ThreeFingerLiftContinue || _threeResize != null
-                    || _threeFingerResizeAtMs > 0 || FingerResizeArmed(n)))
+                && (S.ThreeFingerLiftContinue
+                    || (_threeMouseButton == 0 && (_threeResize != null || FingerResizeArmed(n)))))
             {
                 if (ContinueThreeDragResidual(contacts, maxX, maxY, now)) return;
             }
@@ -2330,6 +2331,9 @@ namespace EdgePad
                     if (Target.TryGetWindowRect(hwnd, out rx, out ry, out rw, out rh))
                     {
                         st.X0 = rx; st.Y0 = ry; st.W0 = rw; st.H0 = rh;
+                        int curX, curY;
+                        if (Target.TryGetCursor(out curX, out curY))
+                            st.Edges = WindowResizeMath.ClassifyEdges(curX, curY, rx, ry, rw, rh);
                     }
                     st.Cx0 = cxN; st.Cy0 = cyN;
                     return;
@@ -2663,6 +2667,8 @@ namespace EdgePad
             FlushMouseRelay("退出");
             ReleaseTouchLeftDown("退出", false);
             MouseAction.ReleaseHeld();   // 防止“按住左键”动作在退出后残留按下状态
+            var sysTarget = Target as SystemWindowTarget;
+            if (sysTarget != null) sysTarget.Shutdown();
             Reset();
         }
     }

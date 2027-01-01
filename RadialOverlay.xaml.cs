@@ -481,7 +481,9 @@ namespace EdgePad
         {
             var app = Application.Current;
             if (app == null) return;
-            app.Dispatcher.BeginInvoke(new Action(HideInternal));
+            _pendingState = null;
+            // 与 Update() 保持同级 DispatcherPriority.Render，保证“显示后立即隐藏”严格按顺序执行
+            app.Dispatcher.BeginInvoke(DispatcherPriority.Render, new Action(HideInternal));
         }
 
         private static void HideInternal()
