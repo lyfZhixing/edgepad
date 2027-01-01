@@ -65,6 +65,8 @@ namespace EdgePad
         public int ScrollStep { get; set; } = 40;
         public int TypingQuietMs { get; set; } = 400;
         public double DragGain { get; set; } = 1.0;
+        public double WheelSpeed { get; set; } = 1.0;
+        public double PointerSpeed { get; set; } = 1.0;
         public string WindowDragResizeKey { get; set; } = "Alt";
         public bool WindowDragResizeFinger2 { get; set; }
         public bool WindowDragResizeFinger1 { get; set; }
@@ -128,6 +130,8 @@ namespace EdgePad
             p.ScrollStep = s.ScrollStep;
             p.TypingQuietMs = s.TypingQuietMs;
             p.DragGain = s.DragGain;
+            p.WheelSpeed = SpeedMath.ClampWheelSpeed(s.WheelSpeed);
+            p.PointerSpeed = SpeedMath.ClampPointerSpeed(s.PointerSpeed);
             p.WindowDragResizeKey = DragResizeModifier.Normalize(s.WindowDragResizeKey);
             p.WindowDragResizeFinger2 = s.WindowDragResizeFinger2;
             p.WindowDragResizeFinger1 = s.WindowDragResizeFinger1;
@@ -282,6 +286,8 @@ namespace EdgePad
             s.ScrollStep = ClampInt(ScrollStep, 5, 300);
             s.TypingQuietMs = ClampInt(TypingQuietMs, 0, 5000);
             s.DragGain = Clamp(DragGain, 0.2, 3.0);
+            s.WheelSpeed = SpeedMath.ClampWheelSpeed(WheelSpeed);
+            s.PointerSpeed = SpeedMath.ClampPointerSpeed(PointerSpeed);
             s.WindowDragResizeKey = DragResizeModifier.Normalize(WindowDragResizeKey);
             s.WindowDragResizeFinger2 = WindowDragResizeFinger2;
             s.WindowDragResizeFinger1 = WindowDragResizeFinger1;
@@ -434,6 +440,8 @@ namespace EdgePad
             merged.ScrollStep = Pick(local.ScrollStep, remote.ScrollStep, defaults.ScrollStep);
             merged.TypingQuietMs = Pick(local.TypingQuietMs, remote.TypingQuietMs, defaults.TypingQuietMs);
             merged.DragGain = Pick(local.DragGain, remote.DragGain, defaults.DragGain);
+            merged.WheelSpeed = Pick(local.WheelSpeed, remote.WheelSpeed, defaults.WheelSpeed);
+            merged.PointerSpeed = Pick(local.PointerSpeed, remote.PointerSpeed, defaults.PointerSpeed);
             merged.WindowDragResizeKey = Pick(local.WindowDragResizeKey, remote.WindowDragResizeKey, defaults.WindowDragResizeKey);
             merged.WindowDragResizeFinger2 = Pick(local.WindowDragResizeFinger2, remote.WindowDragResizeFinger2, defaults.WindowDragResizeFinger2);
             merged.WindowDragResizeFinger1 = Pick(local.WindowDragResizeFinger1, remote.WindowDragResizeFinger1, defaults.WindowDragResizeFinger1);

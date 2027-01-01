@@ -664,6 +664,45 @@ namespace EdgePad
             if (lastHealMs == 0) return true;
             return nowMs - lastHealMs >= HealEveryMs;
         }
+
+        /// <summary>
+        /// 用户手动拖边框调整大小（WM_ENTERSIZEMOVE 模态循环）期间不补整窗重绘：
+        /// 此时 WPF 本来就每帧全量重画，再插入整窗重绘只会白白拖慢调整大小的响应；
+        /// 手动拖动也不会出现“后台 SetWindowPos 与渲染握手竞态”的旧帧，无需兜底。
+        /// 手势拖动/缩放（代码路径 SetWindowPos）仍按上面节拍自愈。
+        /// </summary>
+        public static bool HealNow(long nowMs, long lastHealMs, bool inUserSizeMove)
+        {
+            if (inUserSizeMove) return false;
+            return HealNow(nowMs, lastHealMs);
+        }
+    }
+
+    /// <summary>
+    /// 手动拖边框调整大小期间的“内容跟手”提交判定（纯函数，便于自检）。
+    /// 模态循环里每个鼠标报文（每秒可达上百个）原本都触发 WPF 全量重排 + 渲染目标改尺寸 + 整窗重组，
+    /// 200% DPI 渲染跟不上提交速率时积压会在拖动期间累积，松手后要消化几秒才“到位”。
+    /// 做法：WM_SIZING 只记录最新目标矩形，每渲染帧至多提交一次（有挂起且目标 ≠ 当前才提交），
+    /// 渲染线程永远只有一个在途帧，积压不可能累积。
+    /// 提交本身再分两级（第四轮）：尺寸提交（SetWindowPos，树保持冻结）每帧都做保证边框跟手；
+    /// 真实排版（全树解冻重排）按 LayoutPeriodMs 节流——真实设置页树很大，逐帧全量排版
+    /// 会占满界面线程，窗口只能低频挪动，这就是“边框不跟手”的主因。
+    /// </summary>
+    public static class ResizeFollowPolicy
+    {
+        /// <summary>拖动期间真实排版的节流周期：边框每帧提交跟手，内容按此节拍分批追上，松手时必做一次收尾排版。</summary>
+        public const int LayoutPeriodMs = 120;
+
+        /// <summary>渲染帧到点：有挂起矩形且目标尺寸与当前不同 → 提交一次（改尺寸 + 真实排版）。</summary>
+        public static bool ShouldApplyPending(bool hasPending, int wantW, int wantH, int curW, int curH)
+        {
+            if (!hasPending) return false;
+            return wantW != curW || wantH != curH;
+        }
+
+        /// <summary>该帧是否顺带做一次真实排版：距上次排版超过节流周期即做（lastLayoutMs &lt;= 0 视为拖动开始后的第一次）。</summary>
+        public static bool ShouldLayoutNow(long nowMs, long lastLayoutMs)
+            => lastLayoutMs <= 0 || nowMs - lastLayoutMs >= LayoutPeriodMs;
     }
 
     /// <summary>

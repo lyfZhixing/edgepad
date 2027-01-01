@@ -8,6 +8,10 @@ namespace EdgePad
     public sealed class Engine
     {
         public Settings S = Settings.CreateDefault();
+        /// <summary>指针/窗口跟随的最终位移倍率：内部增益 DragGain × 用户设置的「鼠标移动速度」。</summary>
+        internal double PointerGain => S.DragGain * SpeedMath.ClampPointerSpeed(S.PointerSpeed);
+        /// <summary>滚轮倍率来源（由主窗口接上当前设置；未接上时按 1.0× 原样发送，便于自检/基准测试）。</summary>
+        public static Func<double> WheelSpeedSource;
         public bool DryRun;
         public event Action<string> Notify;
         public event Action<string, ActionSpec> Fired;
@@ -1181,8 +1185,8 @@ namespace EdgePad
                 return;
             }
 
-            int mdx = (int)Math.Round((cx - _dragCx) * Target.ScreenWidth * S.DragGain);
-            int mdy = (int)Math.Round((cy - _dragCy) * Target.ScreenHeight * S.DragGain);
+            int mdx = (int)Math.Round((cx - _dragCx) * Target.ScreenWidth * PointerGain);
+            int mdy = (int)Math.Round((cy - _dragCy) * Target.ScreenHeight * PointerGain);
             int dragToX = _dragX0 + mdx, dragToY = _dragY0 + mdy;
             ResizeTelemetry.MarkMoveFrame();
             Target.Move(_dragHwnd, dragToX, dragToY);
@@ -1381,8 +1385,8 @@ namespace EdgePad
                     }
                 }
 
-                int mdx = (int)Math.Round((cxN - _threeCx) * Target.ScreenWidth * S.DragGain);
-                int mdy = (int)Math.Round((cyN - _threeCy) * Target.ScreenHeight * S.DragGain);
+                int mdx = (int)Math.Round((cxN - _threeCx) * Target.ScreenWidth * PointerGain);
+                int mdy = (int)Math.Round((cyN - _threeCy) * Target.ScreenHeight * PointerGain);
                 int dragToX = _threeX0 + mdx, dragToY = _threeY0 + mdy;
                 ResizeTelemetry.MarkMoveFrame();
                 Target.Move(_threeHwnd, dragToX, dragToY);
@@ -1695,8 +1699,8 @@ namespace EdgePad
             _dragVelEma = _dragVelEma <= 0 ? vInst : (_dragVelEma * 0.55 + vInst * 0.45);
 
             double accel = CalcMouseDragAccel(_dragVelEma);
-            double dx = dcx * Target.ScreenWidth * S.DragGain * accel;
-            double dy = dcy * Target.ScreenHeight * S.DragGain * accel;
+            double dx = dcx * Target.ScreenWidth * PointerGain * accel;
+            double dy = dcy * Target.ScreenHeight * PointerGain * accel;
 
             _dragCurX += dx;
             _dragCurY += dy;
@@ -2103,7 +2107,18 @@ namespace EdgePad
             }
             if (spec.Kind == "middleclick") return MiddleClick();
             if (spec.Kind == "none" || string.IsNullOrEmpty(spec.Value)) return false;
-            if (spec.Kind == "mouse") return MouseAction.Click(spec.Value);
+            if (spec.Kind == "mouse")
+            {
+                // 滚轮预设统一走带倍率的发送路径（与 scroll 类型共用分数累加器）
+                switch ((spec.Value ?? "").Trim().ToLowerInvariant())
+                {
+                    case "wheelup": return WheelBySpeed(1);
+                    case "wheeldown": return WheelBySpeed(-1);
+                    case "wheelleft": return WheelHBySpeed(-1);
+                    case "wheelright": return WheelHBySpeed(1);
+                }
+                return MouseAction.Click(spec.Value);
+            }
             if (spec.Kind == "keys")
             {
                 // 贴左/贴右半屏：恢复系统原生 Win+Left/Right（保留 DWM 过渡动画与“先还原再贴另一侧”的两步逻辑），
@@ -2116,10 +2131,10 @@ namespace EdgePad
             }
             if (spec.Kind == "scroll")
             {
-                if (spec.Value == "up") return Wheel(1);
-                if (spec.Value == "down") return Wheel(-1);
-                if (spec.Value == "left") return WheelH(-1);
-                if (spec.Value == "right") return WheelH(1);
+                if (spec.Value == "up") return WheelBySpeed(1);
+                if (spec.Value == "down") return WheelBySpeed(-1);
+                if (spec.Value == "left") return WheelHBySpeed(-1);
+                if (spec.Value == "right") return WheelHBySpeed(1);
                 return false;
             }
             if (spec.Kind == "brightness")
@@ -2147,19 +2162,69 @@ namespace EdgePad
             return MouseAction.Click("middle");
         }
 
-        /// <summary>滚一格（不是直接发，交给注入线程——SendInput 会阻塞 1~15ms）。</summary>
-        public static bool Wheel(int notches)
+        private static readonly object WheelScaleGate = new object();
+        private static double _wheelCarryV, _wheelCarryH;      // 纵向/横向分数累加器（不足以发出整档的余量）
+        private static double _wheelCarrySpeed = SpeedMath.DefaultSpeed;
+
+        private static double CurrentWheelSpeed()
+        {
+            try
+            {
+                var src = WheelSpeedSource;
+                return src != null ? SpeedMath.ClampWheelSpeed(src()) : SpeedMath.DefaultSpeed;
+            }
+            catch { return SpeedMath.DefaultSpeed; }
+        }
+
+        private static int ScaleWheelNotches(int notches, bool horizontal)
+        {
+            double speed = CurrentWheelSpeed();
+            lock (WheelScaleGate)
+            {
+                if (Math.Abs(speed - _wheelCarrySpeed) > 1e-9)
+                {
+                    // 倍率变了，旧余量作废，避免换挡后突然补发
+                    _wheelCarryV = 0;
+                    _wheelCarryH = 0;
+                    _wheelCarrySpeed = speed;
+                }
+                return horizontal
+                    ? SpeedMath.ScaleWheelDelta(notches, speed, ref _wheelCarryH)
+                    : SpeedMath.ScaleWheelDelta(notches, speed, ref _wheelCarryV);
+            }
+        }
+
+        /// <summary>按「滚轮速度」倍率纵向滚动（不足一档时记入累加器，返回 true 表示手势已受理）。</summary>
+        public static bool WheelBySpeed(int notches)
         {
             if (notches == 0) return false;
-            Injector.Post(MakeWheel(notches));
+            int delta = ScaleWheelNotches(notches, false);
+            if (delta != 0) Injector.Post(MakeWheelDelta(delta));
             return true;
         }
 
-        /// <summary>横向滚一格（MOUSEEVENTF_HWHEEL）。很多程序把 Shift+滚轮 也映射成横向，但发原生 HWHEEL 更可靠。</summary>
+        /// <summary>按「滚轮速度」倍率横向滚动。</summary>
+        public static bool WheelHBySpeed(int notches)
+        {
+            if (notches == 0) return false;
+            int delta = ScaleWheelNotches(notches, true);
+            if (delta != 0) Injector.Post(MakeWheelDeltaH(delta));
+            return true;
+        }
+
+        /// <summary>纵向滚一格（原始值，不经过倍率；测量与基准用）。</summary>
+        public static bool Wheel(int notches)
+        {
+            if (notches == 0) return false;
+            Injector.Post(MakeWheelDelta(notches * SpeedMath.WheelNotchDelta));
+            return true;
+        }
+
+        /// <summary>横向滚一格（MOUSEEVENTF_HWHEEL，原始值，不经过倍率）。很多程序把 Shift+滚轮 也映射成横向，但发原生 HWHEEL 更可靠。</summary>
         public static bool WheelH(int notches)
         {
             if (notches == 0) return false;
-            Injector.Post(MakeWheelH(notches));
+            Injector.Post(MakeWheelDeltaH(notches * SpeedMath.WheelNotchDelta));
             return true;
         }
 
@@ -2167,25 +2232,25 @@ namespace EdgePad
         public static bool WheelNow(int notches)
         {
             if (notches == 0) return false;
-            var arr = MakeWheel(notches);
+            var arr = MakeWheelDelta(notches * SpeedMath.WheelNotchDelta);
             return Native.SendInput(1, arr, System.Runtime.InteropServices.Marshal.SizeOf(typeof(Native.INPUT))) == 1;
         }
 
-        private static Native.INPUT[] MakeWheel(int notches)
+        private static Native.INPUT[] MakeWheelDelta(int delta)
         {
             var arr = new Native.INPUT[1];
             arr[0].type = 0;                                  // INPUT_MOUSE
             arr[0].u.mi.dwFlags = 0x0800;                     // MOUSEEVENTF_WHEEL
-            arr[0].u.mi.mouseData = unchecked((uint)(120 * notches));
+            arr[0].u.mi.mouseData = unchecked((uint)delta);
             return arr;
         }
 
-        private static Native.INPUT[] MakeWheelH(int notches)
+        private static Native.INPUT[] MakeWheelDeltaH(int delta)
         {
             var arr = new Native.INPUT[1];
             arr[0].type = 0;
             arr[0].u.mi.dwFlags = 0x1000;                     // MOUSEEVENTF_HWHEEL
-            arr[0].u.mi.mouseData = unchecked((uint)(120 * notches));
+            arr[0].u.mi.mouseData = unchecked((uint)delta);
             return arr;
         }
 
@@ -2251,8 +2316,8 @@ namespace EdgePad
         {
             if (st == null || hwnd == IntPtr.Zero) return;
             ResizeTelemetry.MarkFrame();
-            double dxPx = (cxN - st.Cx0) * Target.ScreenWidth * S.DragGain;
-            double dyPx = (cyN - st.Cy0) * Target.ScreenHeight * S.DragGain;
+            double dxPx = (cxN - st.Cx0) * Target.ScreenWidth * PointerGain;
+            double dyPx = (cyN - st.Cy0) * Target.ScreenHeight * PointerGain;
 
             if (!st.CheckedMax)
             {
@@ -2427,8 +2492,8 @@ namespace EdgePad
                 StepWindowResize(_threeResize, _threeHwnd, cx, cy);
                 return true;
             }
-            int mdx = (int)Math.Round((cx - _threeCx) * Target.ScreenWidth * S.DragGain);
-            int mdy = (int)Math.Round((cy - _threeCy) * Target.ScreenHeight * S.DragGain);
+            int mdx = (int)Math.Round((cx - _threeCx) * Target.ScreenWidth * PointerGain);
+            int mdy = (int)Math.Round((cy - _threeCy) * Target.ScreenHeight * PointerGain);
             int wx = _threeX0 + mdx, wy = _threeY0 + mdy;
             ResizeTelemetry.MarkMoveFrame();
             Target.Move(_threeHwnd, wx, wy);

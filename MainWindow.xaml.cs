@@ -14,6 +14,38 @@ using System.Windows.Threading;
 
 namespace EdgePad
 {
+    /// <summary>
+    /// 手动拖边框调整大小时的根布局容器：Freeze=true 期间，Measure/Arrange 一律沿用最近一次真实排版的
+    /// 约束与尺寸——鼠标逐报文触发的 WPF 重排全部命中子树缓存（接近零开销），窗口边框照常精确跟手；
+    /// 界面线程按 ResizeFollowPolicy.LayoutPeriodMs 定时解冻做真实排版，内容分批追上目标大小。
+    /// 空出的区域由窗口背景补齐（与内容同色），不影响移动窗口（移动不触发重排）。
+    /// </summary>
+    public class FreezeGrid : Grid
+    {
+        public bool Freeze { get; set; }
+        private Size _lastMeasureConstraint;
+        private Size _lastArrangeSize;
+        private bool _hasMeasure, _hasArrange;
+
+        protected override Size MeasureOverride(Size constraint)
+        {
+            if (Freeze && _hasMeasure) constraint = _lastMeasureConstraint;
+            Size result = base.MeasureOverride(constraint);
+            _lastMeasureConstraint = constraint;
+            _hasMeasure = true;
+            return result;
+        }
+
+        protected override Size ArrangeOverride(Size finalSize)
+        {
+            if (Freeze && _hasArrange) finalSize = _lastArrangeSize;
+            Size result = base.ArrangeOverride(finalSize);
+            _lastArrangeSize = finalSize;
+            _hasArrange = true;
+            return result;
+        }
+    }
+
     public partial class MainWindow : Window
     {
         private readonly TouchpadSource _source = new TouchpadSource();
@@ -79,7 +111,28 @@ namespace EdgePad
         private const uint SWP_NOSENDCHANGING = 0x0400;
         private const int WM_MOVE = 0x0003;
         private const int WM_SIZE = 0x0005;
+        private const int WM_ERASEBKGND = 0x0014;
         private const int WM_WINDOWPOSCHANGED = 0x0047;
+        private const int WM_ENTERSIZEMOVE = 0x0231;
+        private const int WM_EXITSIZEMOVE = 0x0232;
+        private const int WM_SIZING = 0x0214;
+        private bool _inUserSizeMove;   // 用户手动拖边框/标题栏的模态循环中：跳过整窗重绘兜底
+        private bool _resizeRenderHooked;
+        private bool _hasPendingSizing;
+        private Native.RECT _pendingSizingRect;
+        private long _lastResizeLayoutMs;        // 拖动期间上次真实排版的时刻（TickCount64），节流用
+        // 手势缩放自己的主窗口（三指拖动→抬指进入窗口缩放）：与手动拖边框同一套冻结/节流策略
+        private bool _gestureResizing;
+        private long _lastGestureLayoutMs;
+        private DispatcherTimer _gestureSettleTimer;
+        private bool _gestureRenderHooked;
+        private bool _gestureHasTarget;
+        private Native.RECT _gestureTargetRect;
+        private IntPtr _bgHBrush;   // 应用背景色 GDI 刷：WM_ERASEBKGND 填充调整大小露出的新区域（替代窗口类白刷）
+        // 拖动期间提交/排版耗时诊断（松手时汇总写日志，用于定位“不跟手”）
+        private long _diagDragStartTs;
+        private int _diagCommitCount, _diagLayoutCount;
+        private double _diagSwPosSumMs, _diagSwPosMaxMs, _diagLayoutSumMs, _diagLayoutMaxMs;
 
         private readonly Action<List<Contact>, int, int, int> _onTouchpadFrame;
         private bool _exiting;
@@ -109,6 +162,7 @@ namespace EdgePad
             }
 
             _engine.S = Settings.Load();
+            Engine.WheelSpeedSource = () => _engine.S != null ? _engine.S.WheelSpeed : SpeedMath.DefaultSpeed;
             _engine.Fired += OnActionFired;
             InitAutostartOnLaunch();
             _engine.Notify += OnNotify;
@@ -315,6 +369,10 @@ namespace EdgePad
             ChkSound.Checked += OnSoundChanged;
             ChkSound.Unchecked += OnSoundChanged;
             SldVolume.ValueChanged += OnVolumeChanged;
+            SldWheelSpeed.ValueChanged += OnWheelSpeedChanged;
+            SldPointerSpeed.ValueChanged += OnPointerSpeedChanged;
+            BtnWheelSpeedReset.Click += (s, e) => { SldWheelSpeed.Value = SpeedMath.DefaultSpeed; };
+            BtnPointerSpeedReset.Click += (s, e) => { SldPointerSpeed.Value = SpeedMath.DefaultSpeed; };
             ChkClick.Checked += OnClickSoundChanged;
             ChkClick.Unchecked += OnClickSoundChanged;
             BtnSoundTest.Click += (s, e) =>
@@ -509,10 +567,151 @@ namespace EdgePad
             // SWP_NOSENDCHANGING：跳过 WPF 在 WM_WINDOWPOSCHANGING 里“先停渲染目标、再在 CHANGED 里恢复”的握手，
             // 拖动时几百帧/秒连续移动不再反复停启渲染线程，也就不会出现旧帧残影（整窗叠影）
             uint flags = (moveOnly ? SWP_NOSIZE : 0) | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING;
+            if (hwnd == _mainHwnd && !moveOnly)
+            {
+                // 手势缩放主窗口（三指拖动→抬指进入窗口缩放）：触控帧每秒可达上百个且在界面线程同步处理，
+                // 逐帧同步 SetWindowPos+排版实测把界面线程占满（[resize-diag]：6.9s 里 985 次排版）。
+                // 这里只记录最新目标矩形（接近零开销，触控报文不被堵）；提交合并到渲染帧——每帧至多一次
+                // SetWindowPos（树冻结，边框跟手）+ 真实排版按 ResizeFollowPolicy.LayoutPeriodMs 节流；
+                // 停止放置 100ms 后收尾做最终排版。
+                EnterGestureResize();
+                _gestureTargetRect.Left = x;
+                _gestureTargetRect.Top = y;
+                _gestureTargetRect.Right = x + w;
+                _gestureTargetRect.Bottom = y + h;
+                _gestureHasTarget = true;
+                ResetGestureResizeSettle();
+                return true;
+            }
             Native.SetWindowPos(hwnd, IntPtr.Zero, x, y, moveOnly ? 0 : w, moveOnly ? 0 : h, flags);
             // 界面线程刚挪完，补一次兜底重绘安排
             ScheduleMainWindowHeal();
             return true;
+        }
+
+        /// <summary>手势缩放主窗口开始：冻结根布局并挂渲染帧钩子；重复进入保留排版节拍状态（只更新目标）。</summary>
+        private void EnterGestureResize()
+        {
+            if (_gestureResizing) return;
+            _gestureResizing = true;
+            if (_diagCommitCount == 0 && _diagLayoutCount == 0) _diagDragStartTs = Stopwatch.GetTimestamp();
+            try { if (RootGrid != null) RootGrid.Freeze = true; } catch { }
+            _lastGestureLayoutMs = 0;   // 首帧立即排版对齐一次
+            if (!_gestureRenderHooked)
+            {
+                try { CompositionTarget.Rendering += OnGestureResizeRenderFrame; _gestureRenderHooked = true; } catch { }
+            }
+        }
+
+        private void DetachGestureRenderHook()
+        {
+            if (!_gestureRenderHooked) return;
+            _gestureRenderHooked = false;
+            try { CompositionTarget.Rendering -= OnGestureResizeRenderFrame; } catch { }
+        }
+
+        /// <summary>每渲染帧：有挂起的目标矩形就提交一次（每帧至多一次），没有就零开销返回。</summary>
+        private void OnGestureResizeRenderFrame(object sender, EventArgs e)
+        {
+            if (!_gestureResizing || !_gestureRenderHooked)
+            {
+                DetachGestureRenderHook();
+                return;
+            }
+            if (!_gestureHasTarget) return;
+            _gestureHasTarget = false;
+            CommitGestureTarget();
+        }
+
+        /// <summary>把挂起的目标矩形落地：SetWindowPos（树冻结）+ 真实排版按节流节拍进行。</summary>
+        private void CommitGestureTarget()
+        {
+            if (_mainHwnd == IntPtr.Zero || !Native.IsWindow(_mainHwnd)) return;   // 窗口已关闭：丢弃挂起目标
+            try
+            {
+                var r = _gestureTargetRect;
+                int w = r.Right - r.Left, h = r.Bottom - r.Top;
+                Native.RECT cur;
+                if (Native.GetWindowRect(_mainHwnd, out cur)
+                    && cur.Left == r.Left && cur.Top == r.Top && cur.Right - cur.Left == w && cur.Bottom - cur.Top == h)
+                    return;   // 目标与当前一致，无需提交
+                long t0 = Stopwatch.GetTimestamp();
+                Native.SetWindowPos(_mainHwnd, IntPtr.Zero, r.Left, r.Top, w, h,
+                    SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+                double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                _diagCommitCount++; _diagSwPosSumMs += ms; if (ms > _diagSwPosMaxMs) _diagSwPosMaxMs = ms;
+                GestureResizeLayout(false);
+                ScheduleMainWindowHeal();
+            }
+            catch { }
+        }
+
+        /// <summary>手势缩放期间的真实排版：按 ResizeFollowPolicy.LayoutPeriodMs 节流（force 收尾必做）。</summary>
+        private void GestureResizeLayout(bool force)
+        {
+            if (RootGrid == null || !_gestureResizing) return;
+            long now = Environment.TickCount64;
+            if (!force && !ResizeFollowPolicy.ShouldLayoutNow(now, _lastGestureLayoutMs)) return;
+            long t1 = Stopwatch.GetTimestamp();
+            try
+            {
+                RootGrid.Freeze = false;
+                RootGrid.InvalidateMeasure();
+                RootGrid.UpdateLayout();
+                RootGrid.Freeze = true;
+            }
+            catch { }
+            _lastGestureLayoutMs = now;
+            double ms2 = (Stopwatch.GetTimestamp() - t1) * 1000.0 / Stopwatch.Frequency;
+            _diagLayoutCount++; _diagLayoutSumMs += ms2; if (ms2 > _diagLayoutMaxMs) _diagLayoutMaxMs = ms2;
+        }
+
+        /// <summary>手势缩放停止放置 100ms 后收尾：解除冻结做最终排版 + 补整窗重绘 + 写诊断日志。</summary>
+        private void ResetGestureResizeSettle()
+        {
+            if (_gestureSettleTimer == null)
+            {
+                _gestureSettleTimer = new DispatcherTimer(DispatcherPriority.Background)
+                {
+                    Interval = TimeSpan.FromMilliseconds(100)
+                };
+                _gestureSettleTimer.Tick += (s, e) => { _gestureSettleTimer.Stop(); ExitGestureResize(); };
+            }
+            _gestureSettleTimer.Stop();
+            _gestureSettleTimer.Start();
+        }
+
+        private void ExitGestureResize()
+        {
+            if (!_gestureResizing) return;
+            DetachGestureRenderHook();
+            if (_mainHwnd == IntPtr.Zero || !Native.IsWindow(_mainHwnd))
+            {
+                // 窗口已关闭（收尾定时器仍挂着）：只解除冻结并清理状态，不触碰已销毁的句柄
+                _gestureResizing = false;
+                try { if (RootGrid != null) RootGrid.Freeze = false; } catch { }
+                DumpResizeDiag("手势缩放");
+                return;
+            }
+            try
+            {
+                // 收尾：把最后挂起的目标矩形提交掉并必做一次真实排版，再解除冻结恢复常态
+                if (_gestureHasTarget)
+                {
+                    _gestureHasTarget = false;
+                    CommitGestureTarget();
+                }
+                GestureResizeLayout(true);
+                if (RootGrid != null)
+                {
+                    RootGrid.Freeze = false;
+                    RootGrid.InvalidateMeasure();
+                }
+                ScheduleMainWindowHeal();
+            }
+            catch { }
+            _gestureResizing = false;
+            DumpResizeDiag("手势缩放");
         }
 
         /// <summary>
@@ -529,7 +728,8 @@ namespace EdgePad
                 return;
             }
             long now = Environment.TickCount64;
-            if (WindowSurfaceHealPolicy.HealNow(now, _winHealLastTs)) HealMainWindowSurface();
+            if (WindowSurfaceHealPolicy.HealNow(now, _winHealLastTs, _inUserSizeMove)) HealMainWindowSurface();
+            if (_inUserSizeMove) return;   // 手动拖边框期间不启动兜底计时器，结束时（WM_EXITSIZEMOVE）再补
             if (_winHealTimer == null)
             {
                 _winHealTimer = new DispatcherTimer(DispatcherPriority.Background)
@@ -555,9 +755,194 @@ namespace EdgePad
             catch { }
         }
 
+        /// <summary>应用背景色对应的 GDI 实心刷（COLORREF 为 0x00BBGGRR），供 WM_ERASEBKGND 填充新露出区域。</summary>
+        private IntPtr CreateBgBrush()
+        {
+            try
+            {
+                var c = System.Windows.Media.Color.FromRgb(0x0A, 0x0B, 0x0F);   // 兜底：与 App.xaml 的 Bg 一致
+                var b = TryFindResource("Bg") as System.Windows.Media.SolidColorBrush;
+                if (b != null) c = b.Color;
+                return Native.CreateSolidBrush(ToColorRef(c.R, c.G, c.B));
+            }
+            catch { return IntPtr.Zero; }
+        }
+
+        /// <summary>RGB → COLORREF（0x00BBGGRR）纯函数，便于自检。</summary>
+        public static uint ToColorRef(byte r, byte g, byte b) => (uint)(r | (g << 8) | (b << 16));
+
+        /// <summary>
+        /// 手动拖边框调整大小时的“内容跟手”：WM_SIZING 只记录最新目标矩形（handled 吞掉，窗口本步不变），
+        /// 每渲染帧至多提交一次——渲染线程永远只有一个在途帧，积压不可能累积（200% DPI 下渲染慢也只是
+        /// 内容放缓追赶，而不是拖动期间积压、松手后还要消化几秒）。
+        /// 提交分两级：尺寸提交（SetWindowPos，树保持冻结，新区域由同色背景补齐）每帧都做，保证边框跟手；
+        /// 真实排版（全树解冻重排再冻结）按 ResizeFollowPolicy.LayoutPeriodMs 节流——真实设置页树很大，
+        /// 逐帧全量排版会占满界面线程、窗口只能低频挪动，这是此前“不跟手”的主因。松手收尾必做一次真实排版。
+        /// </summary>
+        private void EnterContentFollow()
+        {
+            if (_mainHwnd == IntPtr.Zero) return;
+            try { if (RootGrid != null) RootGrid.Freeze = true; } catch { }
+            _hasPendingSizing = false;
+            _lastResizeLayoutMs = Environment.TickCount64;
+            _diagDragStartTs = Stopwatch.GetTimestamp();
+            if (!_resizeRenderHooked)
+            {
+                try { CompositionTarget.Rendering += OnResizeRenderFrame; _resizeRenderHooked = true; } catch { }
+            }
+        }
+
+        /// <summary>每渲染帧：有挂起的目标矩形就提交一次，没有就零开销返回。</summary>
+        private void OnResizeRenderFrame(object sender, EventArgs e)
+        {
+            if (!_inUserSizeMove || !_resizeRenderHooked)
+            {
+                DetachResizeRenderHook();
+                return;
+            }
+            if (!_hasPendingSizing) return;
+            _hasPendingSizing = false;
+            FlushPendingSizing();
+        }
+
+        private void FlushPendingSizing() { FlushPendingSizing(false); }
+
+        /// <summary>
+        /// 提交挂起的目标矩形，分两级：轻量尺寸提交（SetWindowPos，树保持冻结，每帧都做，边框跟手）；
+        /// 真实排版（解冻全树重排再冻结）按 ResizeFollowPolicy.LayoutPeriodMs 节流，或 force 收尾时必做。
+        /// </summary>
+        private void FlushPendingSizing(bool forceLayout)
+        {
+            try
+            {
+                var r = _pendingSizingRect;
+                int w = r.Right - r.Left, h = r.Bottom - r.Top;
+                Native.RECT cur;
+                bool sizeDiff = !(Native.GetWindowRect(_mainHwnd, out cur)
+                    && cur.Left == r.Left && cur.Top == r.Top && cur.Right - cur.Left == w && cur.Bottom - cur.Top == h);
+                if (sizeDiff)
+                {
+                    long t0 = Stopwatch.GetTimestamp();
+                    // SWP_NOSENDCHANGING：跳过 WPF「先停渲染目标、再在 CHANGED 里恢复」的握手，减少每步的渲染停启
+                    Native.SetWindowPos(_mainHwnd, IntPtr.Zero, r.Left, r.Top, w, h,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+                    double ms = (Stopwatch.GetTimestamp() - t0) * 1000.0 / Stopwatch.Frequency;
+                    _diagCommitCount++; _diagSwPosSumMs += ms; if (ms > _diagSwPosMaxMs) _diagSwPosMaxMs = ms;
+                }
+                if (RootGrid == null) return;
+                long now = Environment.TickCount64;
+                if (!forceLayout && !ResizeFollowPolicy.ShouldLayoutNow(now, _lastResizeLayoutMs)) return;
+                long t1 = Stopwatch.GetTimestamp();
+                RootGrid.Freeze = false;
+                RootGrid.InvalidateMeasure();
+                RootGrid.UpdateLayout();   // 新尺寸的真实排版在本帧内完成，随本帧一起合成提交
+                RootGrid.Freeze = true;
+                _lastResizeLayoutMs = now;
+                double ms2 = (Stopwatch.GetTimestamp() - t1) * 1000.0 / Stopwatch.Frequency;
+                _diagLayoutCount++; _diagLayoutSumMs += ms2; if (ms2 > _diagLayoutMaxMs) _diagLayoutMaxMs = ms2;
+            }
+            catch { }
+        }
+
+        private void DetachResizeRenderHook()
+        {
+            if (!_resizeRenderHooked) return;
+            _resizeRenderHooked = false;
+            try { CompositionTarget.Rendering -= OnResizeRenderFrame; } catch { }
+        }
+
+        /// <summary>松手/手势结束时把提交/排版耗时汇总写进日志（用于判断残余延迟落在哪一环）。</summary>
+        private void DumpResizeDiag(string label)
+        {
+            try
+            {
+                if (_diagCommitCount > 0 || _diagLayoutCount > 0)
+                {
+                    double dragMs = (Stopwatch.GetTimestamp() - _diagDragStartTs) * 1000.0 / Stopwatch.Frequency;
+                    Log.Write(string.Format(
+                        "[resize-diag] {0} {1:F0}ms：尺寸提交 {2} 次（SetWindowPos 平均 {3:F1}ms / 最大 {4:F1}ms）；真实排版 {5} 次（平均 {6:F1}ms / 最大 {7:F1}ms）",
+                        label, dragMs, _diagCommitCount,
+                        _diagCommitCount > 0 ? _diagSwPosSumMs / _diagCommitCount : 0, _diagSwPosMaxMs,
+                        _diagLayoutCount,
+                        _diagLayoutCount > 0 ? _diagLayoutSumMs / _diagLayoutCount : 0, _diagLayoutMaxMs));
+                    Log.Flush();
+                }
+            }
+            catch { }
+            _diagCommitCount = 0; _diagSwPosSumMs = 0; _diagSwPosMaxMs = 0;
+            _diagLayoutCount = 0; _diagLayoutSumMs = 0; _diagLayoutMaxMs = 0;
+        }
+
+        private void ExitContentFollow()
+        {
+            DetachResizeRenderHook();
+            try
+            {
+                // 收尾：把最后一次挂起的目标矩形提交掉并做一次真实排版（用户松手时的最终位置），再解除冻结恢复常态排版
+                if (_hasPendingSizing)
+                {
+                    _hasPendingSizing = false;
+                    FlushPendingSizing(true);
+                }
+                if (RootGrid != null)
+                {
+                    RootGrid.Freeze = false;
+                    RootGrid.InvalidateMeasure();
+                }
+            }
+            catch { }
+            DumpResizeDiag("拖动");
+        }
+
         private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr w, IntPtr l, ref bool handled)
         {
-            if (msg == WM_MOVE || msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED)
+            if (msg == WM_ERASEBKGND)
+            {
+                // 快速调整大小时新露出的区域由窗口类背景刷（白色）填充 → 用户看到白块。
+                // 改用应用背景色（Bg 资源）填充并吞掉默认处理：WPF 用 D3D 渲染，不依赖 GDI 擦除背景。
+                try
+                {
+                    if (w != IntPtr.Zero)
+                    {
+                        if (_bgHBrush == IntPtr.Zero) _bgHBrush = CreateBgBrush();
+                        Native.RECT rc;
+                        if (_bgHBrush != IntPtr.Zero && Native.GetClientRect(hwnd, out rc)
+                            && Native.FillRect(w, ref rc, _bgHBrush))
+                        {
+                            handled = true;
+                            return new IntPtr(1);
+                        }
+                    }
+                }
+                catch { }
+            }
+            if (msg == WM_ENTERSIZEMOVE)
+            {
+                // 用户手动拖动/拖边框开始：WPF 自己每帧全量重画，整窗重绘兜底只会拖慢响应，全部跳过
+                _inUserSizeMove = true;
+                EnterContentFollow();
+            }
+            else if (msg == WM_SIZING && _inUserSizeMove)
+            {
+                // 只记录最新目标矩形并吞掉本步（窗口不变），由渲染帧统一提交——每帧至多一次尺寸变更+排版
+                try
+                {
+                    _pendingSizingRect = (Native.RECT)System.Runtime.InteropServices.Marshal.PtrToStructure(
+                        l, typeof(Native.RECT));
+                    _hasPendingSizing = true;
+                }
+                catch { }
+                handled = true;
+                return IntPtr.Zero;
+            }
+            else if (msg == WM_EXITSIZEMOVE)
+            {
+                // 结束：提交最后的挂起矩形、解除冻结做最终排版，补一次整窗重绘 + 恢复兜底节拍
+                ExitContentFollow();
+                _inUserSizeMove = false;
+                ScheduleMainWindowHeal();
+            }
+            else if (msg == WM_MOVE || msg == WM_SIZE || msg == WM_WINDOWPOSCHANGED)
             {
                 // 窗口被挪动/缩放（含手势拖动、最大化还原、手动拖边框）后，稍后整窗重绘一次做兜底
                 ScheduleMainWindowHeal();
@@ -2009,6 +2394,12 @@ namespace EdgePad
             ClickSound.Enabled = _engine.S.ClickSound;
             SldVolume.Value = Math.Max(0, Math.Min(100, _engine.S.SoundVolume));
             TxtVolume.Text = _engine.S.SoundVolume.ToString();
+            double wheelSpeed = SpeedMath.ClampWheelSpeed(_engine.S.WheelSpeed);
+            SldWheelSpeed.Value = wheelSpeed;
+            TxtWheelSpeed.Text = FormatSpeed(wheelSpeed);
+            double pointerSpeed = SpeedMath.ClampPointerSpeed(_engine.S.PointerSpeed);
+            SldPointerSpeed.Value = pointerSpeed;
+            TxtPointerSpeed.Text = FormatSpeed(pointerSpeed);
             ChkTray.IsChecked = _engine.S.MinimizeToTray;
             ChkStartup.IsChecked = Autostart.IsEnabled();
             _engine.S.StartWithWindows = ChkStartup.IsChecked == true;
@@ -2430,6 +2821,29 @@ namespace EdgePad
             _engine.S.SoundVolume = (int)Math.Round(SldVolume.Value);
             TxtVolume.Text = _engine.S.SoundVolume.ToString();
             SoundFx.Volume = _engine.S.SoundVolume;
+            _engine.S.Save();
+        }
+
+        private static string FormatSpeed(double v)
+        {
+            return v.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "×";
+        }
+
+        private void OnWheelSpeedChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (_applying) return;
+            double v = SpeedMath.ClampWheelSpeed(Math.Round(SldWheelSpeed.Value, 1, MidpointRounding.AwayFromZero));
+            _engine.S.WheelSpeed = v;
+            TxtWheelSpeed.Text = FormatSpeed(v);
+            _engine.S.Save();
+        }
+
+        private void OnPointerSpeedChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+        {
+            if (_applying) return;
+            double v = SpeedMath.ClampPointerSpeed(Math.Round(SldPointerSpeed.Value, 1, MidpointRounding.AwayFromZero));
+            _engine.S.PointerSpeed = v;
+            TxtPointerSpeed.Text = FormatSpeed(v);
             _engine.S.Save();
         }
 

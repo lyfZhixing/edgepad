@@ -137,6 +137,11 @@ namespace EdgePad
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
         [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out int value, int size);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+        [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+        // WM_ERASEBKGND 自绘填充：调整大小露出的新区域改用应用背景色，替代窗口类白刷（白块）
+        [DllImport("user32.dll")] public static extern IntPtr CreateSolidBrush(uint color);
+        [DllImport("user32.dll")] public static extern bool FillRect(IntPtr hdc, ref RECT r, IntPtr hbrush);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr h);
         [DllImport("user32.dll", SetLastError = true)] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
         // 整窗重绘：移动/缩放结束后清掉 WPF 可能残留的旧帧（叠影/残影）
         public const uint RDW_INVALIDATE = 0x0001;

@@ -254,6 +254,8 @@ namespace EdgePad
         public int BrightnessStep { get; set; } = 45;
         public int ScrollStep { get; set; } = 40;
         public double DragGain { get; set; } = 1.0;
+        public double WheelSpeed { get; set; } = 1.0;     // 滚轮速度倍率（0.5~4.0×，默认 1.0× 与原行为一致）
+        public double PointerSpeed { get; set; } = 1.0;   // 鼠标移动速度倍率（0.5~3.0×，作用于窗口拖动/缩放与模拟鼠标拖拽）
         public string WindowDragResizeKey { get; set; } = "Alt"; // 自定义按键/组合键（如 Alt、Ctrl+Alt、Ctrl+Shift+F6）；none=停用。按住它触发拖动窗口手势 = 调整窗口大小
         public bool WindowDragResizeFinger2 { get; set; }       // 三指拖动时抬起一根手指（剩二指）保持一段时间后切换为调整窗口大小
         public bool WindowDragResizeFinger1 { get; set; }       // 三指拖动时抬起两根手指（剩一指）保持一段时间后切换为调整窗口大小
@@ -684,6 +686,8 @@ namespace EdgePad
                 s.WindowDragBlacklistClasses ?? WindowDragBlacklist.DefaultClasses());
             if (s.TouchLeftHoldDelayMs <= 0) s.TouchLeftHoldDelayMs = 280;
             s.TouchLeftHoldDelayMs = Math.Max(120, Math.Min(1000, s.TouchLeftHoldDelayMs));
+            s.WheelSpeed = SpeedMath.ClampWheelSpeed(s.WheelSpeed);
+            s.PointerSpeed = SpeedMath.ClampPointerSpeed(s.PointerSpeed);
 
             if (s.ProfileSavedAt == default(DateTime))
             {

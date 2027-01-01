@@ -723,6 +723,83 @@ namespace EdgePad
                 return;
             }
 
+            if (e.Args.Length > 0 && e.Args[0] == "--resizebench")
+            {
+                // 诊断：量化主窗口调整大小每步的界面线程开销（冻结开/关）、单次真实排版耗时与渲染排空耗时
+                var w = new MainWindow();
+                w.WindowStartupLocation = WindowStartupLocation.Manual;
+                w.Left = -3000; w.Top = -3000;
+                w.ShowActivated = false;
+                w.ContentRendered += (s, ev) =>
+                {
+                    var sb = new System.Text.StringBuilder();
+                    var grid = w.RootGrid;
+                    IntPtr hwnd = new System.Windows.Interop.WindowInteropHelper(w).Handle;
+                    sb.AppendLine("RenderTier=" + (System.Windows.Media.RenderCapability.Tier >> 16) + " (2=硬件加速)");
+                    sb.AppendLine("DpiScale=" + (w.Dispatcher.Invoke(() =>
+                        System.Windows.Media.VisualTreeHelper.GetDpi(w).PixelsPerDip)).ToString("0.##"));
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+
+                    // 1) 冻结关：每步 = SetWindowPos 改尺寸 + UpdateLayout 强制排版完成（模拟未优化的逐报文全量排版）
+                    grid.Freeze = false;
+                    long sum1 = 0, max1 = 0;
+                    for (int i = 0; i < 20; i++)
+                    {
+                        int d = i % 2 == 0 ? -30 : 30;
+                        sw.Restart();
+                        Native.SetWindowPos(hwnd, IntPtr.Zero, -3000, -3000, 1240 + d, 780 + d, 0x0004 | 0x0010);
+                        grid.UpdateLayout();
+                        sw.Stop();
+                        sum1 += sw.ElapsedMilliseconds;
+                        if (sw.ElapsedMilliseconds > max1) max1 = sw.ElapsedMilliseconds;
+                    }
+                    sb.AppendLine("冻结关 每步均=" + (sum1 / 20.0).ToString("0.0") + "ms 最大=" + max1 + "ms");
+
+                    // 2) 冻结开：先缓存一次排版，再逐步改尺寸（模拟拖动期间的逐报文开销）
+                    grid.Freeze = true;
+                    grid.InvalidateMeasure(); grid.UpdateLayout();
+                    long sum2 = 0, max2 = 0;
+                    for (int i = 0; i < 20; i++)
+                    {
+                        int d = i % 2 == 0 ? -30 : 30;
+                        sw.Restart();
+                        Native.SetWindowPos(hwnd, IntPtr.Zero, -3000, -3000, 1240 + d, 780 + d, 0x0004 | 0x0010);
+                        grid.UpdateLayout();
+                        sw.Stop();
+                        sum2 += sw.ElapsedMilliseconds;
+                        if (sw.ElapsedMilliseconds > max2) max2 = sw.ElapsedMilliseconds;
+                    }
+                    sb.AppendLine("冻结开 每步均=" + (sum2 / 20.0).ToString("0.0") + "ms 最大=" + max2 + "ms");
+
+                    // 3) 单次真实排版（解冻一次：30fps 内容追赶每步的成本）
+                    grid.Freeze = false;
+                    long sum3 = 0, max3 = 0;
+                    for (int i = 0; i < 6; i++)
+                    {
+                        Native.SetWindowPos(hwnd, IntPtr.Zero, -3000, -3000, 1240 + i * 4, 780 + i * 4, 0x0004 | 0x0010);
+                        sw.Restart();
+                        grid.InvalidateMeasure();
+                        grid.UpdateLayout();
+                        sw.Stop();
+                        sum3 += sw.ElapsedMilliseconds;
+                        if (sw.ElapsedMilliseconds > max3) max3 = sw.ElapsedMilliseconds;
+                    }
+                    sb.AppendLine("真实排版 均值=" + (sum3 / 6.0).ToString("0.0") + "ms 最大=" + max3 + "ms");
+
+                    // 4) 渲染排空：排版完投递一次 ApplicationIdle（排空 Render 优先级工作项）
+                    sw.Restart();
+                    w.Dispatcher.Invoke(new Action(() => { }), System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    sw.Stop();
+                    sb.AppendLine("渲染排空(ApplicationIdle)≈" + sw.ElapsedMilliseconds + "ms");
+
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(AppContext.BaseDirectory, "resizebench.txt"), sb.ToString());
+                    w.ForceCloseForShot();
+                    Shutdown();
+                };
+                w.Show();
+                return;
+            }
+
             if (e.Args.Length > 0 && e.Args[0] == "--clicktest")
             {
                 bool hooked = ClickSuppressor.WaitInstalled(2000);

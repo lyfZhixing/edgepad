@@ -4457,6 +4457,32 @@ namespace EdgePad
                     && rc.Width > 2 && rc.Height > 2;
             }, "静音角标图标路径无效或超出视口");
 
+            CheckBool(sb, "手动调整大小时尺寸提交判定：无挂起不提交、目标与当前相同不提交、有变化才提交", () =>
+            {
+                bool noPending = !ResizeFollowPolicy.ShouldApplyPending(false, 1240, 780, 1200, 780);
+                bool sameNoApply = !ResizeFollowPolicy.ShouldApplyPending(true, 1240, 780, 1240, 780);
+                bool changed = ResizeFollowPolicy.ShouldApplyPending(true, 1240, 780, 1200, 780);
+                bool hOnly = ResizeFollowPolicy.ShouldApplyPending(true, 1240, 780, 1240, 744);
+                return noPending && sameNoApply && changed && hOnly;
+            }, "内容跟手尺寸提交判定不正确");
+
+            CheckBool(sb, "内容跟手真实排版节流：首帧必做、周期内跳过、到周期再做", () =>
+            {
+                bool first = ResizeFollowPolicy.ShouldLayoutNow(1000, 0);
+                bool within = !ResizeFollowPolicy.ShouldLayoutNow(1000 + ResizeFollowPolicy.LayoutPeriodMs - 1, 1000);
+                bool atPeriod = ResizeFollowPolicy.ShouldLayoutNow(1000 + ResizeFollowPolicy.LayoutPeriodMs, 1000);
+                bool longAfter = ResizeFollowPolicy.ShouldLayoutNow(5000, 1000);
+                return first && within && atPeriod && longAfter
+                    && ResizeFollowPolicy.LayoutPeriodMs > 0 && ResizeFollowPolicy.LayoutPeriodMs < 1000;
+            }, "内容跟手真实排版节流判定不正确");
+
+            CheckBool(sb, "背景色 COLORREF 换算（WM_ERASEBKGND 填充用）：0x00BBGGRR 字节序", () =>
+            {
+                bool dark = MainWindow.ToColorRef(0x0A, 0x0B, 0x0F) == 0x000F0B0Au;
+                bool white = MainWindow.ToColorRef(0xFF, 0x00, 0x80) == 0x008000FFu;
+                return dark && white;
+            }, "背景色 COLORREF 换算不正确");
+
             CheckBool(sb, "窗口移动后整窗重绘节拍：首次立即、连续按间隔补、停下兜底", () =>
             {
                 bool first = WindowSurfaceHealPolicy.HealNow(5000, 0);
@@ -4464,10 +4490,14 @@ namespace EdgePad
                 bool beforeGap = !WindowSurfaceHealPolicy.HealNow(5249, 5000);
                 bool atGap = WindowSurfaceHealPolicy.HealNow(5250, 5000);
                 bool longAfter = WindowSurfaceHealPolicy.HealNow(9000, 5000);
+                // 手动拖边框（交互式尺寸循环）期间一律不整窗重绘，避免拖慢调整大小的响应
+                bool userMoveSuppressed = !WindowSurfaceHealPolicy.HealNow(9000, 0, true);
+                bool gestureStillHeals = WindowSurfaceHealPolicy.HealNow(9000, 0, false);
                 return first && justHealed && beforeGap && atGap && longAfter
+                    && userMoveSuppressed && gestureStillHeals
                     && WindowSurfaceHealPolicy.SettleMs > 0
                     && WindowSurfaceHealPolicy.SettleMs < WindowSurfaceHealPolicy.HealEveryMs;
-            }, "整窗重绘节拍计算不正确");
+            }, "整窗重绘节拍计算不正确（含手动调整大小时跳过）");
 
             CheckBool(sb, "自己的窗口拖动改走界面线程直放，未接管时仍退回后台放置队列", () =>
             {
@@ -4524,6 +4554,67 @@ namespace EdgePad
                     Native.DestroyWindow(h);
                 }
             }, "自己的窗口拖动路由不正确");
+
+            CheckBool(sb, "滚轮倍率换算：1.0× 不变，0.5× 两下凑一档，分数累计、反向清零、单次上限", () =>
+            {
+                double c1 = 0;
+                int a1 = SpeedMath.ScaleWheelDelta(1, 1.0, ref c1);
+                int a2 = SpeedMath.ScaleWheelDelta(-2, 1.0, ref c1);
+                double c2 = 0;
+                int b1 = SpeedMath.ScaleWheelDelta(1, 0.5, ref c2);
+                int b2 = SpeedMath.ScaleWheelDelta(1, 0.5, ref c2);
+                double c3 = 0;
+                int d1 = SpeedMath.ScaleWheelDelta(1, 1.5, ref c3);
+                int d2 = SpeedMath.ScaleWheelDelta(1, 1.5, ref c3);
+                double c4 = 0;
+                int e1 = SpeedMath.ScaleWheelDelta(1, 0.7, ref c4);
+                int e2 = SpeedMath.ScaleWheelDelta(-1, 0.7, ref c4);
+                double c5 = 0;
+                int f1 = SpeedMath.ScaleWheelDelta(1, 4.0, ref c5);
+                int f2 = SpeedMath.ScaleWheelDelta(-10, 4.0, ref c5);
+                bool clamps = Math.Abs(SpeedMath.ClampWheelSpeed(0.1) - 0.5) < 1e-9
+                    && Math.Abs(SpeedMath.ClampWheelSpeed(9) - 4.0) < 1e-9
+                    && Math.Abs(SpeedMath.ClampWheelSpeed(double.NaN) - 1.0) < 1e-9
+                    && Math.Abs(SpeedMath.ClampPointerSpeed(0.1) - 0.5) < 1e-9
+                    && Math.Abs(SpeedMath.ClampPointerSpeed(9) - 3.0) < 1e-9
+                    && Math.Abs(SpeedMath.ClampPointerSpeed(double.NaN) - 1.0) < 1e-9;
+                return a1 == 120 && a2 == -240 && b1 == 0 && b2 == 120
+                    && d1 == 120 && d2 == 240
+                    && e1 == 0 && e2 == 0 && Math.Abs(c4 - (-84)) < 1e-9
+                    && f1 == 480 && f2 == -1200 && clamps;
+            }, "滚轮倍率换算或分数累加/上限/夹取不正确");
+
+            CheckBool(sb, "滚轮/指针速度默认 1.0×，方案往返保留且超范围夹取", () =>
+            {
+                var def = Settings.CreateDefault();
+                bool defaultsOk = Math.Abs(def.WheelSpeed - 1.0) < 1e-9 && Math.Abs(def.PointerSpeed - 1.0) < 1e-9;
+                var legacy = System.Text.Json.JsonSerializer.Deserialize<Settings>("{\"Threshold\":90}");
+                bool legacyOk = legacy != null
+                    && Math.Abs(legacy.WheelSpeed - 1.0) < 1e-9 && Math.Abs(legacy.PointerSpeed - 1.0) < 1e-9;
+                var s = Settings.CreateDefault();
+                s.WheelSpeed = 2.5; s.PointerSpeed = 1.7;
+                var p = GestureProfile.FromSettings(s);
+                var parsed = GestureProfile.Parse(p.ToJson());
+                var applied = Settings.CreateDefault();
+                applied.WheelSpeed = 1.0; applied.PointerSpeed = 1.0;
+                parsed.ApplyTo(applied);
+                bool roundOk = Math.Abs(applied.WheelSpeed - 2.5) < 1e-9 && Math.Abs(applied.PointerSpeed - 1.7) < 1e-9;
+                var wild = GestureProfile.FromSettings(s);
+                wild.WheelSpeed = 99; wild.PointerSpeed = 0.01;
+                var clamped = Settings.CreateDefault();
+                wild.ApplyTo(clamped);
+                bool clampOk = Math.Abs(clamped.WheelSpeed - 4.0) < 1e-9 && Math.Abs(clamped.PointerSpeed - 0.5) < 1e-9;
+                return defaultsOk && legacyOk && roundOk && clampOk;
+            }, "滚轮/指针速度默认值、方案往返或夹取不正确");
+
+            CheckBool(sb, "鼠标移动速度作用于窗口拖动：1.0×/2.0×/0.5× 位移分别为 100/200/50px", () =>
+            {
+                var normal = DragFiveWithPointerSpeed(1.0);
+                var fast = DragFiveWithPointerSpeed(2.0);
+                var slow = DragFiveWithPointerSpeed(0.5);
+                return normal != null && fast != null && slow != null
+                    && normal.LastX == 200 && fast.LastX == 300 && slow.LastX == 150;
+            }, "指针移动速度倍率未正确作用于拖动窗口");
 
             CheckBool(sb, "不同提示音峰值响度已统一（避免忽大忽小）", () =>
             {
@@ -4840,6 +4931,22 @@ namespace EdgePad
             var list = new List<Contact>();
             for (int i = 0; i < count; i++) list.Add(new Contact { Id = i, X = x, Y = y });
             e.OnSample(list, count, maxX, maxY);
+        }
+
+        private static FakeTarget DragFiveWithPointerSpeed(double pointerSpeed)
+        {
+            var t = new FakeTarget();
+            long tt = 1000;
+            Play(e =>
+            {
+                e.Target = t;
+                Feed(e, 5, 900, 600); tt += 10;     // 落下，开始计时
+                tt += 200;
+                Feed(e, 5, 900, 600); tt += 10;     // 落稳 → 抓窗口
+                Feed(e, 5, 1080, 600); tt += 10;    // 质心右移 10% 板宽
+                Feed(e, 0, 0, 0);
+            }, s => s.PointerSpeed = pointerSpeed, () => tt);
+            return t;
         }
 
         private static List<string> Play(Action<Engine> script, Action<Settings> setup = null, Func<long> clock = null, bool dry = true)
