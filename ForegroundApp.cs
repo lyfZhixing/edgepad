@@ -189,7 +189,11 @@ namespace EdgePad
         {
             string key = NormalizeProc(proc);
             if (string.IsNullOrEmpty(key) || string.IsNullOrWhiteSpace(friendly)) return;
-            lock (FriendlyGate) FriendlyNameCache[key] = friendly.Trim();
+            lock (FriendlyGate)
+            {
+                if (FriendlyNameCache.Count > 512) FriendlyNameCache.Clear();   // 上限保护：长期运行不无限增长
+                FriendlyNameCache[key] = friendly.Trim();
+            }
         }
 
         /// <summary>获取进程友好名称；未缓存时尝试在当前运行进程中查找并解析文件说明，最终回退进程名。</summary>
@@ -229,7 +233,11 @@ namespace EdgePad
             }
             catch { }
             if (string.IsNullOrEmpty(friendly)) friendly = key;
-            lock (FriendlyGate) FriendlyNameCache[key] = friendly;
+            lock (FriendlyGate)
+            {
+                if (FriendlyNameCache.Count > 512) FriendlyNameCache.Clear();
+                FriendlyNameCache[key] = friendly;
+            }
             return friendly;
         }
 

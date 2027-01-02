@@ -77,35 +77,65 @@ namespace EdgePad
             return _vol;
         }
 
+        private static void ResetVolume() { _vol = null; }
+
+        // 默认播放设备切换（插拔耳机/切显示器输出）后旧端点会失效：调用失败就丢掉缓存，下次重取当前默认端点
         public static bool TryGetMute(out bool mute)
         {
             mute = false;
-            var v = Volume();
-            return v != null && v.GetMute(out mute) == 0;
+            try
+            {
+                var v = Volume();
+                if (v == null) return false;
+                if (v.GetMute(out mute) == 0) return true;
+                ResetVolume();
+                return false;
+            }
+            catch { ResetVolume(); return false; }
         }
 
         public static bool TryGetVolume(out float level)
         {
             level = 0;
-            var v = Volume();
-            return v != null && v.GetMasterVolumeLevelScalar(out level) == 0;
+            try
+            {
+                var v = Volume();
+                if (v == null) return false;
+                if (v.GetMasterVolumeLevelScalar(out level) == 0) return true;
+                ResetVolume();
+                return false;
+            }
+            catch { ResetVolume(); return false; }
         }
 
         public static bool TrySetMute(bool mute)
         {
-            var v = Volume();
-            var ctx = Guid.Empty;
-            return v != null && v.SetMute(mute, ref ctx) == 0;
+            try
+            {
+                var v = Volume();
+                var ctx = Guid.Empty;
+                if (v == null) return false;
+                if (v.SetMute(mute, ref ctx) == 0) return true;
+                ResetVolume();
+                return false;
+            }
+            catch { ResetVolume(); return false; }
         }
 
         public static bool TrySetVolume(float level)
         {
-            var v = Volume();
-            if (v == null) return false;
-            if (level < 0f) level = 0f;
-            if (level > 1f) level = 1f;
-            var ctx = Guid.Empty;
-            return v.SetMasterVolumeLevelScalar(level, ref ctx) == 0;
+            try
+            {
+                var v = Volume();
+                if (v == null) return false;
+                if (level < 0f) level = 0f;
+                if (level > 1f) level = 1f;
+                var ctx = Guid.Empty;
+                if (v.SetMasterVolumeLevelScalar(level, ref ctx) == 0) return true;
+                ResetVolume();
+                return false;
+            }
+            catch { ResetVolume(); return false; }
         }
 
         public static bool TryAdjustVolume(float delta, out float newLevel)
