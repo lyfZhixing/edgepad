@@ -4713,7 +4713,7 @@ namespace EdgePad
                 Text = "• 本地播放器：PotPlayer（PgUp/PgDn 切集）、VLC（P/N）、mpv（Shift+, / Shift+.）、MPC-HC/BE / KMPlayer / QQ影音 / 暴风影音 / 迅雷影音（PgUp/PgDn）、Windows Media Player（Ctrl+B / Ctrl+F）\n"
                      + "• TVBox Desktop：直接调用播放器「上一集 / 下一集」按钮（无需快捷键，也兼容 N/P 键版本）\n"
                      + "• 浏览器：B站（[ / ]）、YouTube（Shift+P/N）、爱奇艺（Shift+P/N）；腾讯视频等其他站点自动查找页面「上一集/下一集」按钮 → 媒体会话 → 媒体键兜底\n"
-                     + "• 四角均为「双击」触发：左上全屏 · 右上退出视频模式 · 左下上一集 · 右下下一集（三指左右滑也可切集；若播放器以管理员运行，请托盘右键以管理员重启 EdgePad）",
+                     + "• 四角均为「双击」触发：左上全屏 · 右上退出视频模式 · 左下上一集 · 右下下一集（四角为独立触发区，不参与边缘滑动；亮度 / 音量请从左右边缘中段起手；三指左右滑也可切集；若播放器以管理员运行，请托盘右键以管理员重启 EdgePad）",
                 Foreground = dimBrush,
                 FontSize = 10.6,
                 LineHeight = 16,

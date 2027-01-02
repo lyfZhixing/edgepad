@@ -624,6 +624,40 @@ namespace EdgePad
                    && !Engine.IsSnipping(null),
                 "IsSnipping 判定不正确");
 
+            // BT2 单独 PrtSc 走 EdgePad 自捕全屏（Windows 11 会劫持 PrtSc 去打开截图工具，注入拿不到剪贴板图）
+            CheckBool(sb, "全屏截图（PrtSc）走自捕而不是按键注入",
+                () => ScreenShot.IsPlainPrintScreen(Actions.FromPreset("shot.prt"))
+                   && ScreenShot.IsPlainPrintScreen(new ActionSpec { Kind = "keys", Value = "PrtSc" })
+                   && ScreenShot.IsPlainPrintScreen(new ActionSpec { Kind = "keys", Value = "Snapshot" })
+                   && !ScreenShot.IsPlainPrintScreen(Actions.FromPreset("shot.win"))
+                   && !ScreenShot.IsPlainPrintScreen(Actions.FromPreset("shot.full"))
+                   && !ScreenShot.IsPlainPrintScreen(Actions.FromPreset("shot"))
+                   && !ScreenShot.IsPlainPrintScreen(Actions.FromPreset("esc"))
+                   && !ScreenShot.IsPlainPrintScreen(new ActionSpec { Kind = "syslock", Value = "" })
+                   && !ScreenShot.IsPlainPrintScreen(null),
+                "IsPlainPrintScreen 判定不正确");
+
+            // BT3 自捕全屏：尺寸等于整个虚拟桌面，且确实抓到了画面（不是全黑空图）
+            CheckBool(sb, "全屏截图自捕（PrtSc）拿到整个虚拟桌面",
+                () =>
+                {
+                    using (var bmp = ScreenShot.CaptureVirtualScreen())
+                    {
+                        if (bmp == null) return false;
+                        int w = Native.GetSystemMetrics(78), h = Native.GetSystemMetrics(79);
+                        if (w <= 0 || h <= 0 || bmp.Width != w || bmp.Height != h) return false;
+                        bool any = false;
+                        for (int y = 0; y < bmp.Height && !any; y += Math.Max(1, bmp.Height / 32))
+                            for (int x = 0; x < bmp.Width && !any; x += Math.Max(1, bmp.Width / 32))
+                            {
+                                var c = bmp.GetPixel(x, y);
+                                if (c.R != 0 || c.G != 0 || c.B != 0) any = true;
+                            }
+                        return any;
+                    }
+                },
+                "虚拟桌面抓取失败");
+
             // BU 媒体键识别：上一首/下一首/播放暂停要出回执，其它键不出
             CheckBool(sb, "媒体键识别",
                 () => Engine.IsMedia(Actions.FromPreset("media.next"))
@@ -667,6 +701,10 @@ namespace EdgePad
 
             // BU4 视频模式 9 分区交互 + 掌托区放行（BR 角落 & R 下半段）
             {
+                var prevProc = VideoMode.ForegroundProcessResolver;
+                var prevTitle = VideoMode.ForegroundTitleResolver;
+                VideoMode.ForegroundProcessResolver = () => "notepad";   // 固定非浏览器前台，避免真实前台是 B站/腾讯视频网页时倍速走 unsupported 分支
+                VideoMode.ForegroundTitleResolver = () => "记事本";
                 var vActs = new List<string>();
                 Action<string, string> rec = (id, det) => vActs.Add(id);
                 VideoMode.ActionExecuted += rec;
@@ -724,7 +762,345 @@ namespace EdgePad
                 {
                     VideoMode.ActionExecuted -= rec;
                     VideoMode.Set(false);
+                    VideoMode.ForegroundProcessResolver = prevProc;
+                    VideoMode.ForegroundTitleResolver = prevTitle;
                 }
+            }
+
+            // BU4.2 视频模式四角是独立双击区：轻点时的轻微抖动不得误触左右边缘的亮度/音量
+            {
+                var prevFs = VideoMode.ForegroundFullscreenResolver;
+                var vActs = new List<string>();
+                Action<string, string> rec = (id, det) => vActs.Add(id);
+                VideoMode.ActionExecuted += rec;
+                try
+                {
+                    VideoMode.ForegroundFullscreenResolver = () => false;
+                    long t = 1000;
+                    // TL 角双击，两次轻点都带 70~80px 竖向抖动（仍在左上角区内，超过亮度步长 45px）
+                    VideoMode.Set(true);
+                    Play(e =>
+                    {
+                        Feed(e, 1, 60, 50); t += 10;
+                        Feed(e, 1, 60, 120); t += 10;
+                        Lift(e, ref t, 10);
+                        t += 80;
+                        Feed(e, 1, 60, 50); t += 10;
+                        Feed(e, 1, 60, 120); t += 10;
+                        Lift(e, ref t, 10);
+                    }, null, () => t, true);
+                    // TR 角双击（带 80px 竖向抖动，超过音量步长 25px）→ 退出视频模式
+                    t = 2000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 1740, 50); t += 10;
+                        Feed(e, 1, 1740, 130); t += 10;
+                        Lift(e, ref t, 10);
+                        t += 80;
+                        Feed(e, 1, 1740, 50); t += 10;
+                        Feed(e, 1, 1740, 130); t += 10;
+                        Lift(e, ref t, 10);
+                    }, null, () => t, true);
+                    bool cornerOk = vActs.Contains("video.fullscreen") && vActs.Contains("video.exit")
+                        && !vActs.Contains("video.brightness") && !vActs.Contains("video.volume");
+
+                    // 对照：左边缘中段（避开四角）上滑仍正常调亮度
+                    t = 3000;
+                    VideoMode.Set(true);
+                    Play(e =>
+                    {
+                        Feed(e, 1, 60, 760); t += 20;
+                        Feed(e, 1, 60, 700); t += 20;
+                        Feed(e, 0, 0, 0);
+                    }, null, () => t, true);
+                    bool edgeOk = vActs.Contains("video.brightness") && !vActs.Contains("video.volume");
+
+                    CheckBool(sb, "视频模式四角点击不误触边缘亮度/音量",
+                        () => cornerOk && edgeOk,
+                        "角落动作=" + cornerOk + " 边缘对照=" + edgeOk + " 触发=" + string.Join(",", vActs));
+                }
+                finally
+                {
+                    VideoMode.ActionExecuted -= rec;
+                    VideoMode.ForegroundFullscreenResolver = prevFs;
+                    VideoMode.Set(false);
+                }
+            }
+
+            // BU4.3 视频模式上下边缘滑动不干扰四角功能：边缘滑动/滑入四角不得触发四角动作，滑动后四角双击仍正常
+            {
+                var prevProc = VideoMode.ForegroundProcessResolver;
+                var prevTitle = VideoMode.ForegroundTitleResolver;
+                var prevFs = VideoMode.ForegroundFullscreenResolver;
+                var vActs = new List<string>();
+                Action<string, string> rec = (id, det) => vActs.Add(id);
+                VideoMode.ActionExecuted += rec;
+                try
+                {
+                    VideoMode.ForegroundProcessResolver = () => "notepad";
+                    VideoMode.ForegroundTitleResolver = () => "记事本";
+                    VideoMode.ForegroundFullscreenResolver = () => false;
+                    Predicate<string> cornerAct = id =>
+                        id == "video.fullscreen" || id == "video.exit" || id == "video.prev" || id == "video.next";
+                    Func<bool> seeked = () => vActs.Contains("video.seek.key") || vActs.Contains("video.seek.smtc");
+
+                    // 1) 顶边缘中段右滑（倍速）：只触发倍速，无任何四角动作
+                    VideoMode.Set(true);
+                    vActs.Clear();
+                    long t = 1000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 600, 60); t += 20;
+                        Feed(e, 1, 900, 60); t += 20;
+                        Feed(e, 0, 0, 0);
+                    }, null, () => t, true);
+                    bool topSlideOk = vActs.Contains("video.speed") && !vActs.Exists(cornerAct);
+
+                    // 2) 顶边缘起手一路滑进 TR 角落：仍按顶边缘（倍速），不触发退出
+                    vActs.Clear();
+                    t = 2000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 900, 60); t += 20;
+                        Feed(e, 1, 1720, 60); t += 20;
+                        Feed(e, 0, 0, 0);
+                    }, null, () => t, true);
+                    bool topIntoCornerOk = vActs.Contains("video.speed") && !vActs.Exists(cornerAct);
+
+                    // 3) 底边缘中段右滑（进度）：只触发进度，无任何四角动作
+                    vActs.Clear();
+                    t = 3000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 600, 1200); t += 20;
+                        Feed(e, 1, 900, 1200); t += 20;
+                        Feed(e, 0, 0, 0);
+                    }, null, () => t, true);
+                    bool bottomSlideOk = seeked() && !vActs.Exists(cornerAct);
+
+                    // 4) 底边缘起手一路滑进 BR 角落：仍按底边缘（进度），不触发下一集
+                    vActs.Clear();
+                    t = 4000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 900, 1200); t += 20;
+                        Feed(e, 1, 1720, 1200); t += 20;
+                        Feed(e, 0, 0, 0);
+                    }, null, () => t, true);
+                    bool bottomIntoCornerOk = seeked() && !vActs.Exists(cornerAct);
+
+                    // 5) 同一段操作：顶边缘滑动（倍速）→ 抬手 → 立即 TR 双击 → 仍正常退出视频模式
+                    vActs.Clear();
+                    t = 5000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 600, 60); t += 20;
+                        Feed(e, 1, 900, 60); t += 20;
+                        Lift(e, ref t, 10);
+                        t += 30;
+                        Hold(e, 1740, 60, 4, ref t, 10);
+                        Lift(e, ref t, 10);
+                        t += 80;
+                        Hold(e, 1740, 60, 4, ref t, 10);
+                        Lift(e, ref t, 10);
+                    }, null, () => t, true);
+                    bool topThenCornerOk = vActs.Contains("video.speed") && vActs.Contains("video.exit") && !VideoMode.On;
+
+                    // 6) 同一段操作：底边缘滑动（进度）→ 抬手 → 立即 BL 双击 → 仍正常触发上一集
+                    VideoMode.Set(true);
+                    vActs.Clear();
+                    t = 7000;
+                    Play(e =>
+                    {
+                        Feed(e, 1, 600, 1200); t += 20;
+                        Feed(e, 1, 900, 1200); t += 20;
+                        Lift(e, ref t, 10);
+                        t += 30;
+                        Hold(e, 60, 1210, 4, ref t, 10);
+                        Lift(e, ref t, 10);
+                        t += 80;
+                        Hold(e, 60, 1210, 4, ref t, 10);
+                        Lift(e, ref t, 10);
+                    }, null, () => t, true);
+                    bool bottomThenCornerOk = seeked() && vActs.Contains("video.prev") && !vActs.Contains("video.next");
+
+                    CheckBool(sb, "视频模式上下边缘滑动不干扰四角功能",
+                        () => topSlideOk && topIntoCornerOk && bottomSlideOk && bottomIntoCornerOk
+                              && topThenCornerOk && bottomThenCornerOk,
+                        "顶边缘=" + topSlideOk + " 顶滑入TR=" + topIntoCornerOk
+                        + " 底边缘=" + bottomSlideOk + " 底滑入BR=" + bottomIntoCornerOk
+                        + " 顶滑后双击=" + topThenCornerOk + " 底滑后双击=" + bottomThenCornerOk
+                        + " 触发=" + string.Join(",", vActs));
+                }
+                finally
+                {
+                    VideoMode.ActionExecuted -= rec;
+                    VideoMode.ForegroundProcessResolver = prevProc;
+                    VideoMode.ForegroundTitleResolver = prevTitle;
+                    VideoMode.ForegroundFullscreenResolver = prevFs;
+                    VideoMode.Set(false);
+                }
+            }
+
+            // BU4.4 视频模式四角与边缘带重叠区扫描：四角区 = 相邻两条边缘带的交集，
+            // 四角起手（带内大抖动 / 抖出角区边界 / 滑出角区）都不得触发亮度/音量/倍速/进度等任何边缘动作
+            {
+                var prevProc = VideoMode.ForegroundProcessResolver;
+                var prevTitle = VideoMode.ForegroundTitleResolver;
+                var prevFs = VideoMode.ForegroundFullscreenResolver;
+                var vActs = new List<string>();
+                Action<string, string> rec = (id, det) => vActs.Add(id);
+                VideoMode.ActionExecuted += rec;
+                try
+                {
+                    VideoMode.ForegroundProcessResolver = () => "notepad";
+                    VideoMode.ForegroundTitleResolver = () => "记事本";
+                    VideoMode.ForegroundFullscreenResolver = () => false;
+                    Predicate<string> edgeAct = id =>
+                        id == "video.brightness" || id == "video.volume" || id == "video.speed"
+                        || id == "video.seek.key" || id == "video.seek.smtc";
+                    // 测试板 1800×1275，视频带 15%（横向 270、纵向 191.25）；Sx/Sy 指向板内方向
+                    var corners = new[]
+                    {
+                        new { Name = "TL", X = 60.0,   Y = 50.0,   Act = "video.fullscreen", Sx = 1,  Sy = 1 },
+                        new { Name = "TR", X = 1740.0, Y = 50.0,   Act = "video.exit",       Sx = -1, Sy = 1 },
+                        new { Name = "BL", X = 60.0,   Y = 1215.0, Act = "video.prev",       Sx = 1,  Sy = -1 },
+                        new { Name = "BR", X = 1740.0, Y = 1215.0, Act = "video.next",       Sx = -1, Sy = -1 },
+                    };
+                    bool jitterOk = true, crossOk = true, slideOutOk = true;
+                    string detail = "";
+
+                    foreach (var c in corners)
+                    {
+                        // 1) 角内大幅抖动双击（横向 100px、竖向 120px，远超音量 25 / 亮度 45 步长和移动容差），
+                        //    仍只触发该角动作，无任何边缘动作
+                        VideoMode.Set(true);
+                        vActs.Clear();
+                        long t = 1000;
+                        Play(e =>
+                        {
+                            for (int k = 0; k < 2; k++)
+                            {
+                                Feed(e, 1, c.X, c.Y); t += 10;
+                                Feed(e, 1, c.X + c.Sx * 100, c.Y); t += 10;
+                                Feed(e, 1, c.X, c.Y + c.Sy * 120); t += 10;
+                                Lift(e, ref t, 10);
+                                t += 80;
+                            }
+                        }, null, () => t, true);
+                        bool ok1 = vActs.Contains(c.Act) && !vActs.Exists(edgeAct);
+                        if (!ok1) { jitterOk = false; detail += " 带内抖动" + c.Name + "=[" + string.Join(",", vActs) + "]"; }
+
+                        // 2) 贴近角区内边界起手、抖动越过边界进入相邻边缘带（仍从角起手）：不得触发任何边缘动作
+                        double bx = c.Sx > 0 ? 252.0 : 1548.0;
+                        double by = c.Sy > 0 ? 172.0 : 1103.0;
+                        VideoMode.Set(true);
+                        vActs.Clear();
+                        t = 2000;
+                        Play(e =>
+                        {
+                            Feed(e, 1, bx, by); t += 10;
+                            Feed(e, 1, bx + c.Sx * 40, by); t += 10;
+                            Feed(e, 1, bx + c.Sx * 40, by + c.Sy * 30); t += 10;
+                            Lift(e, ref t, 10);
+                        }, null, () => t, true);
+                        bool ok2 = !vActs.Exists(edgeAct);
+                        if (!ok2) { crossOk = false; detail += " 越界" + c.Name + "=[" + string.Join(",", vActs) + "]"; }
+
+                        // 3) 从角区内起手沿边缘方向滑出角区（300px）：视频模式下四角不兼任边缘滑动起手，
+                        //    亮度/音量/进度/倍速都不得被触发
+                        VideoMode.Set(true);
+                        vActs.Clear();
+                        t = 3000;
+                        double sx = c.Sx > 0 ? 60.0 : 1740.0;
+                        double sy = c.Sy > 0 ? 150.0 : 1125.0;
+                        Play(e =>
+                        {
+                            Feed(e, 1, sx, sy); t += 10;
+                            Feed(e, 1, sx, sy + c.Sy * 150); t += 10;
+                            Feed(e, 1, sx, sy + c.Sy * 300); t += 10;
+                            Lift(e, ref t, 10);
+                        }, null, () => t, true);
+                        bool ok3 = !vActs.Exists(edgeAct);
+                        if (!ok3) { slideOutOk = false; detail += " 滑出" + c.Name + "=[" + string.Join(",", vActs) + "]"; }
+                    }
+
+                    CheckBool(sb, "视频模式四角与边缘带重叠区：四角起手点击/抖动/滑出均不触发边缘滑动",
+                        () => jitterOk && crossOk && slideOutOk,
+                        "带内抖动=" + jitterOk + " 越界=" + crossOk + " 滑出=" + slideOutOk + detail);
+                }
+                finally
+                {
+                    VideoMode.ActionExecuted -= rec;
+                    VideoMode.ForegroundProcessResolver = prevProc;
+                    VideoMode.ForegroundTitleResolver = prevTitle;
+                    VideoMode.ForegroundFullscreenResolver = prevFs;
+                    VideoMode.Set(false);
+                }
+            }
+
+            // BQ.1 非视频模式四角同样压在两条边缘带交界：轻点/双击的原地滚动不得误触边缘音量/滚动，
+            // 角起手的真实滑动超过保护阈值后仍按边缘滑动处理（保留旧行为）
+            {
+                // TL 角双击带 50px 竖向滚动（> 音量步长 25px，修复前会先触发 L.up 并打断双击）→ 只出 TL.tap2
+                long t = 1000;
+                var fired = Play(e =>
+                {
+                    for (int k = 0; k < 2; k++)
+                    {
+                        Feed(e, 1, 60, 60); t += 10;
+                        Feed(e, 1, 60, 110); t += 10;
+                        Lift(e, ref t, 10);
+                        t += 80;
+                    }
+                }, null, () => t);
+                bool tlOk = fired.Count == 1 && fired[0] == "TL.tap2";
+
+                // TR 角双击带 60px 竖向滚动（> 滚动步长 40px，低于 5% 保护阈值 63.75px）→ 等三击窗口后只出 TR.tap2
+                t = 2000;
+                fired = Play(e =>
+                {
+                    for (int k = 0; k < 2; k++)
+                    {
+                        Feed(e, 1, 1740, 60); t += 10;
+                        Feed(e, 1, 1740, 120); t += 10;
+                        Lift(e, ref t, 10);
+                        t += 80;
+                    }
+                    t += 600;
+                    e.Tick();
+                }, null, () => t);
+                bool trOk = fired.Count == 1 && fired[0] == "TR.tap2";
+
+                // BL 角双击带 50px 竖向滚动（向上 50px 仍在左下角内，修复前会触发左边缘音量）→ 等窗口后只出 BL.tap2
+                t = 4000;
+                fired = Play(e =>
+                {
+                    for (int k = 0; k < 2; k++)
+                    {
+                        Feed(e, 1, 60, 1215); t += 10;
+                        Feed(e, 1, 60, 1165); t += 10;
+                        Lift(e, ref t, 10);
+                        t += 80;
+                    }
+                    t += 600;
+                    e.Tick();
+                }, null, () => t);
+                bool blOk = fired.Count == 1 && fired[0] == "BL.tap2";
+
+                // 对照：TR 角起手真实滑动 100px（> 5% 保护阈值，仍在该角区内）→ 仍按右边缘向下滚动 2 档，且不算轻点
+                t = 6000;
+                fired = Play(e =>
+                {
+                    Feed(e, 1, 1740, 40); t += 10;
+                    Feed(e, 1, 1740, 140); t += 10;
+                    Lift(e, ref t, 10);
+                }, null, () => t);
+                bool slideOk = fired.Count == 2 && fired[0] == "R.down" && fired[1] == "R.down";
+
+                CheckBool(sb, "非视频模式四角点击不误触边缘滑动（角起手滑动仍走边缘）",
+                    () => tlOk && trOk && blOk && slideOk,
+                    "TL=" + tlOk + " TR=" + trOk + " BL=" + blOk + " 角起手滑动=" + slideOk + " 实际=[" + string.Join(",", fired) + "]");
             }
 
             // BU4.1 视频模式 TR 右上角双击退出时，全屏状态下同步退出播放器/浏览器全屏
@@ -4456,6 +4832,44 @@ namespace EdgePad
                     && rc.Left >= 9 && rc.Right <= 16 && rc.Top >= 4 && rc.Bottom <= 12
                     && rc.Width > 2 && rc.Height > 2;
             }, "静音角标图标路径无效或超出视口");
+
+            CheckBool(sb, "视频模式静音角标：图标始终占位、只切透明度（静音切换不改变角标尺寸），红色且与文字同高", () =>
+            {
+                var off = VideoBadge.BuildMuteIcon(false);
+                var on = VideoBadge.BuildMuteIcon(true);
+                var vb = on as System.Windows.Controls.Viewbox;
+                var c = VideoBadge.MuteIconColor;
+                bool red = c.R > 200 && c.G < 140 && c.B < 140;
+                bool vbOk = vb != null && vb.Child is System.Windows.Controls.Canvas cv
+                    && cv.Width > 0 && cv.Height > 0
+                    && cv.Width / cv.Height > 1.1 && cv.Width / cv.Height < 1.4
+                    && vb.Width == VideoBadge.MuteIconSize && vb.Height == VideoBadge.MuteIconSize;
+                return off.Visibility == System.Windows.Visibility.Visible
+                    && on.Visibility == System.Windows.Visibility.Visible
+                    && Math.Abs(off.Width - on.Width) < 0.01
+                    && Math.Abs(off.Height - on.Height) < 0.01
+                    && off.Width == VideoBadge.MuteIconSize
+                    && Math.Abs(off.Opacity) < 0.01
+                    && Math.Abs(on.Opacity - 1) < 0.01
+                    && red && vbOk;
+            }, "静音图标未固定占位/颜色非红色/尺寸与文字不协调");
+
+            CheckBool(sb, "视频模式角标：文本切换后内容宽度随文本变化（沉浸比普通宽，静音图标占位固定，右内边距收紧）", () =>
+            {
+                var b = new VideoBadge(true);
+                var c = b.Content as System.Windows.FrameworkElement;
+                if (c == null) return false;
+                var inf = new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity);
+                c.Measure(inf);
+                double wide = c.DesiredSize.Width;
+                b.UpdateText(false);
+                c.Measure(inf);
+                double narrow = c.DesiredSize.Width;
+                var border = c as System.Windows.Controls.Border;
+                bool padOk = border != null && border.Padding.Left >= 8 && border.Padding.Right <= 6;
+                // 普通文本是沉浸文本变短后的状态：宽度必须更小且仍为正；同一状态下静音切换不改变内容宽度
+                return wide > narrow + 4 && narrow > 20 && Math.Abs(c.DesiredSize.Width - narrow) < 0.01 && padOk;
+            }, "角标内容宽度未随文本切换变化/右内边距未收紧");
 
             CheckBool(sb, "手动调整大小时尺寸提交判定：无挂起不提交、目标与当前相同不提交、有变化才提交", () =>
             {

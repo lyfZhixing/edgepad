@@ -317,7 +317,9 @@ EdgePad.exe --clicktest     # 武装 3s，自己合成两次点击，输出被�
 - **右下角在「常驻防误触」框里**（默认 x≥72%、y≥62%），那里的触点起手就被当作手掌忽略，
   所以右下角要生效得把橙色虚线框拖小。
 - `Ctrl+PrtSc` 不是 Windows 原生的全屏截图快捷键（原生是 `PrtSc` 或 `Win+PrtSc`），
-  某些程序里按了不会有反应。预设里另外给了「全屏截图（PrtSc）」，点「更改」换成它即可。
+  某些程序里按了不会有反应。预设里另外给了「全屏截图（PrtSc）」：Windows 11 默认开着
+  「使用 Print Screen 按钮打开屏幕截图」时，系统会把单独一个 PrtSc 劫持去拉起截图工具覆盖层，
+  注入的 PrtSc 不会把图放进剪贴板，所以 EdgePad 对单独 PrtSc **不发键**，改为自己抓整个虚拟桌面写剪贴板（见 3.6）。
 
 ### 3.6 截图回执
 
@@ -326,6 +328,7 @@ EdgePad.exe --clicktest     # 武装 3s，自己合成两次点击，输出被�
 | 环节 | 做法 |
 |---|---|
 | 哪些动作算截屏 | 键值里含 `PrintScreen` / `PrtSc`，或就是 `Win+Shift+S`（自定义组合键也认） |
+| 全屏截图（PrtSc） | **不走按键注入**：Windows 11 开启了「使用 Print Screen 按钮打开屏幕截图」时，单独 PrtSc 会被系统劫持去拉起截图工具的框选覆盖层，剪贴板拿不到图（表现为按了没反应）。该动作改为由 EdgePad 自己用 GDI 抓整个虚拟桌面（所有显示器），在独立 STA 线程写进剪贴板；`Alt+PrtSc` / `Ctrl+PrtSc` 不命中劫持，仍走 SendInput |
 | 怎么判定成功 | 发键前记下 `GetClipboardSequenceNumber()`，260ms 后查一次（最多 3 次，每次 +320ms）：序号变了、且 `Clipboard.ContainsImage()` 为真 |
 | 成功 | 「截图已完成 · 1920×1080，已复制到剪贴板」 |
 | 序号没变 | 「没检测到截图 · 快捷键发了，但剪贴板没变化——这个组合键可能没生效」 |
@@ -339,6 +342,7 @@ EdgePad.exe --clicktest     # 武装 3s，自己合成两次点击，输出被�
 
 ```bash
 EdgePad.exe --shottest shot.win     # 真发一次 Alt+PrtSc，看剪贴板到底变没变
+EdgePad.exe --shottest shot.prt     # 走自捕全屏（PrtSc），看剪贴板到底变没变
 EdgePad.exe --toasttest             # 只弹提示条，用来核对样式
 ```
 
@@ -635,6 +639,7 @@ Windows 自己的 AAP（意外激活防护）同样依赖设备上报的**触点
 | `UiPing.cs` | 界面线程卡顿探针：20ms 一次投递，量界面响应延迟，卡了才写日志 |
 | `PerfTest.cs` | `--perftest`：按 125Hz 喂合成触点，量单帧处理耗时与轨迹判定耗时 |
 | `MediaWatch.cs` | 读 Windows 媒体会话（SMTC）：媒体键回执的曲目信息 |
+| `ScreenShot.cs` | 全屏截图（PrtSc）自捕：GDI 抓整个虚拟桌面 → STA 线程写剪贴板（绕开 Windows 11 的 PrtSc 劫持） |
 | `Toast.cs` | 右下角提示条：置顶、不抢焦点、鼠标穿透、1.4s 淡出 |
 
 ---

@@ -17,7 +17,7 @@ namespace EdgePad
         public event Action<string, ActionSpec> Fired;
         public event Action<string> Trace;
 
-        private bool _down, _multi, _armed, _latched, _frozen, _moved;
+        private bool _down, _multi, _armed, _latched, _frozen, _moved, _cornerSlideStarted;
         private string _edge;
         private double _sx, _sy;
         private int _steps;
@@ -226,6 +226,9 @@ namespace EdgePad
         private const int TripleTapMs = 500;    // 第二击到第三击的窗口，同时也是双击的延迟
         private const double MoveTol = 0.02;
         private const double TapNearTol = 0.06;
+        // 角落起手的区域同时压在两条边缘带上：判定为“边缘滑动”前至少要走够这个位移（归一化），
+        // 否则轻点/双击时手指在原地的滚动就会被当成音量/亮度/滚动滑动（非视频模式保留角落起手滑动走边缘的旧行为）
+        private const double CornerSlideGuard = 0.05;
 
         public Func<long> Clock = () => Environment.TickCount64;
         private long Now() { return Clock(); }
@@ -240,6 +243,7 @@ namespace EdgePad
             _armed = false;
             _latched = false;
             _moved = false;
+            _cornerSlideStarted = false;
             _edge = null;
             _steps = 0;
             _fires = 0;
@@ -878,8 +882,19 @@ namespace EdgePad
             {
                 _down = true;
                 _downAtMs = now;
-                _edge = HitEdge(nx, ny);
-                _tapZone = HitCorner(nx, ny) ?? _edge;     // 角落优先：角落既是两块边缘的交界，也是独立触发区
+                string corner = HitCorner(nx, ny);
+                if (VideoMode.On && corner != null)
+                {
+                    // 视频模式四角是独立的双击触发区（全屏/退出/上集/下集），不再同时算作左/右/顶/底边缘的起手：
+                    // 否则角落在两条边缘带交界处，轻点/双击时手指稍有一点竖向滚动就会被当成亮度/音量/进度/倍速滑动
+                    _edge = corner;
+                    _tapZone = corner;
+                }
+                else
+                {
+                    _edge = HitEdge(nx, ny);
+                    _tapZone = corner ?? _edge;     // 角落优先：角落既是两块边缘的交界，也是独立触发区
+                }
                 if (_edge == null && VideoMode.On && S.VideoImmersive)
                 {
                     _edge = "PAD";
@@ -917,7 +932,12 @@ namespace EdgePad
 
             _rx = contacts[0].X; _ry = contacts[0].Y;
 
-            if (Math.Abs(nx - _sx) > MoveTol || Math.Abs(ny - _sy) > MoveTol)
+            bool movedAway = Math.Abs(nx - _sx) > MoveTol || Math.Abs(ny - _sy) > MoveTol;
+            // 角落起手（两种模式通用）：手指仍在原角落区内的小幅滚动/抖动仍算轻点，只有移出该角落才算滑动，
+            // 否则四角落在两条边缘带交界处，轻点/双击时稍有一点滚动就会被判成边缘滑动而打断双击
+            if (movedAway && IsCornerZone(_tapZone))
+                movedAway = HitCorner(nx, ny) != _tapZone;
+            if (movedAway)
             {
                 if (!_moved && S.SuppressEdgeTapClick) ClickSuppressor.Disarm();   // 变成滑动，不再需要屏蔽点击
                 _moved = true;
@@ -935,6 +955,16 @@ namespace EdgePad
 
             double dx = (nx - _sx) * maxX;
             double dy = (ny - _sy) * maxY;
+
+            // 非视频模式的角落按在两条边缘带交界上：旧行为是“角落里起手滑动仍走边缘”，
+            // 但轻点/双击的原地滚动不能立刻触发音量/亮度/滚动——先当作轻点候选，
+            // 走够 CornerSlideGuard 才解锁为边缘滑动（解锁后按完整位移结算，与旧行为一致）
+            if (IsCornerZone(_tapZone) && !IsCornerZone(_edge) && !_cornerSlideStarted)
+            {
+                if (Math.Abs(nx - _sx) <= CornerSlideGuard && Math.Abs(ny - _sy) <= CornerSlideGuard) return;
+                _cornerSlideStarted = true;
+                _moved = true;   // 已明确是滑动，抬手不再按轻点结算
+            }
 
             if (_edge == "L" || _edge == "R")
             {
@@ -2122,6 +2152,11 @@ namespace EdgePad
             }
             if (spec.Kind == "keys")
             {
+                // 单独一个 PrtSc 不能走 SendInput：Windows 11 默认「使用 Print Screen 按钮打开屏幕截图」，
+                // 会把注入的 PrtSc 劫持成拉起截图工具覆盖层，剪贴板拿不到图（表现为点了没反应）。
+                // 改为 EdgePad 自捕整个虚拟桌面写剪贴板，系统开关与前台程序都无关。
+                if (ScreenShot.IsPlainPrintScreen(spec))
+                    return ScreenShot.CaptureToClipboardAsync();
                 // 贴左/贴右半屏：恢复系统原生 Win+Left/Right（保留 DWM 过渡动画与“先还原再贴另一侧”的两步逻辑），
                 // 仅拦截同侧重复请求避免跳反；异步注入不阻塞 UI 线程，避免 Edge 多标签连续贴边卡顿。
                 if (string.Equals(spec.Value, "Win+Left", StringComparison.OrdinalIgnoreCase))
@@ -2276,12 +2311,21 @@ namespace EdgePad
             return null;
         }
 
+        public static bool IsCornerZone(string zone)
+        {
+            return zone == "TL" || zone == "TR" || zone == "BL" || zone == "BR";
+        }
+
         public static string EdgeName(string e)
         {
             if (e == "L") return "左边缘";
             if (e == "R") return "右边缘";
             if (e == "T") return "顶边缘";
             if (e == "B") return "底边缘";
+            if (e == "TL") return "左上角";
+            if (e == "TR") return "右上角";
+            if (e == "BL") return "左下角";
+            if (e == "BR") return "右下角";
             return "中部";
         }
 
